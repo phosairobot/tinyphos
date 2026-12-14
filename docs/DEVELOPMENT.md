@@ -6,7 +6,7 @@
 - C++ firmware built with PlatformIO; the configured environment is `seeed_wio_terminal`.
 - Python 3.9+ host, with `pyserial` from `host/requirements.txt`.
 - Local HTML/CSS/JavaScript Control Center.
-- Optional Claude Code command hooks.
+- Optional Claude Code and Codex native command hooks.
 
 VS Code is optional. It provides tasks for firmware build/upload, host operation and tests.
 
@@ -41,7 +41,7 @@ These host-side checks do not replace build, upload or physical validation on a 
 python3 test/generate_eye_previews.py
 ```
 
-The legacy comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). The current renderer preview, including agent name and state icons, is [agent-display-0.9.0.png](previews/agent-display-0.9.0.png). Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
+The legacy comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). The current renderer preview, including agent names and state icons for all nine states and three styles, is [agent-display-0.9.0.png](previews/agent-display-0.9.0.png). The generator also refreshes the nine SVG display examples and banner from the firmware renderer. Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
 
 ## Build and upload
 

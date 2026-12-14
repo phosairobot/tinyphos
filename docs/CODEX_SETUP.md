@@ -1,6 +1,8 @@
 # Codex setup
 
-tinyPhos uses Codex's native command hooks. It does not start Codex for you or inspect conversation logs. The locally installed Codex CLI is `0.177.4`, and `codex features list` reports `hooks` as stable and enabled. This is the minimum version verified for this integration; older versions are not claimed as supported. The upstream hook source lists the events below, but end-to-end hook delivery has not been validated against a live Codex session or on a physical Wio device.
+tinyPhos uses Codex's native command hooks. It does not start Codex for you or inspect conversation logs. The locally verified Codex CLI is `0.177.4`, and `codex features list` reports `hooks` as stable and enabled. This is the minimum version verified for this integration; older versions are not claimed as supported. Hardware testing confirmed that the Wio displays agent identities and state icons. Codex IDE-extension and Desktop runtime delivery have not been tested separately.
+
+Host version: `0.10.1-handshake-diagnostics`. Agent names and icons require firmware `0.9.0-agent-display`; older firmware retains state control without the identity extension.
 
 ## Supported surfaces
 
@@ -14,7 +16,7 @@ Each hook command receives one JSON object on stdin. The documented common field
 
 1. Start Setup and choose **3 — Configure Codex**.
 2. Select project or global installation. Project installation uses the existing folder selector. Global installation asks for confirmation.
-3. Start the tinyPhos Control Center and choose **CODEX** or **AUTO**.
+3. Start the tinyPhos Control Center and choose **CODEX** for Codex events only, or **AUTO** to coordinate Codex and Claude Code sessions together. Choose **MANUAL** to disable agent events.
 4. In Codex CLI, open `/hooks` and review/trust the tinyPhos hook definition. In the Desktop app, use its hook review controls if supported by that version.
 
 For project installation, Setup prints the selected folder. The installer then prints the absolute configuration path, number of tinyPhos hook entries, and whether it successfully reread and verified the written file. A failed write or failed verification returns a nonzero result and reports `Installation verified: NO`.

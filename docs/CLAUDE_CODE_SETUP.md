@@ -1,6 +1,6 @@
 # Claude Code Integration Setup
 
-Host version: `0.10.0-multi-agent`. The current firmware baseline is `0.8.1-emotional-eyes-fix`; this host setup does not modify firmware.
+Host version: `0.10.1-handshake-diagnostics`. The supported agent-display firmware baseline is `0.9.0-agent-display`; firmware `0.8.1` remains compatible with state control and does not display agent identities.
 
 ## Compatibility
 
@@ -36,10 +36,10 @@ The setup manager always runs host dependencies through `host/.venv`; manual act
 ## Start the host and enable lifecycle control
 
 1. Run `python3 setup.py` (macOS/Linux) or `py -3 setup.py` (Windows) and select **6 — Start Control Center**, or use **Tasks: Run Task → tinyPhos — Start Control Center** in VS Code. The browser opens at `http://127.0.0.1:8765` after the local health check succeeds.
-2. Connect the Wio and wait until the handshake displays firmware `0.8.1-emotional-eyes-fix`.
-3. In the Control Center, choose **CLAUDE CODE** to enable automatic Claude Code events; choose **MANUAL** to disable them. The nine manual state buttons are hidden while automatic mode owns state control.
+2. Connect the Wio and wait for the USB connection to be confirmed.
+3. In the Control Center, choose **CLAUDE CODE** to enable Claude Code events, **MANUAL** to disable automatic events, or **AUTO** to accept events from Claude Code and Codex together. The nine manual state buttons are hidden while automatic mode owns state control.
 4. Install hooks explicitly using the project or global installation steps below.
-5. Start or restart Claude Code in the intended project. Use `/hooks` to inspect loaded hooks.
+5. Start or restart Claude Code in the intended project. Use `/hooks` to inspect loaded hooks. In AUTO mode, the display can coordinate Claude Code and Codex sessions at the same time.
 
 Claude hook processes make a short localhost HTTP request and exit. They do not open serial and do not wait for a USB ACK. The bridge's lifecycle worker sends one semantic `set_state` at a time; the Control Center distinguishes the desired state from a state confirmed by the Wio. HTTP 204 means accepted by the host, not delivered to the device.
 

@@ -64,6 +64,7 @@ int main(int argc,char** argv){
   for(uint8_t state=0;state<9;++state){
     const AgentState agent=static_cast<AgentState>(state);
     const AgentVisualProfile& profile=agentVisualProfile(agent);
+    const AgentIdentity identity=(state%2==0)?AgentIdentity::ClaudeCode:AgentIdentity::Codex;
     for(uint8_t style=0;style<3;++style){
       testNow=100;
       TFT_eSPI display;
@@ -74,7 +75,7 @@ int main(int argc,char** argv){
       renderer.setExpression(toEyeExpression(profile.futureExpression));
       renderer.setGaze(-1.0f,1.0f);
       AgentDisplay chrome;
-      chrome.setAgent(AgentIdentity::Codex);
+      chrome.setAgent(identity);
       chrome.setState(agent,profile.orbitColor565());
       chrome.begin(display);
       uint8_t frames=24;
