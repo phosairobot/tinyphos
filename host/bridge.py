@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 from lifecycle import AgentLifecycleManager, default_mode_config_path
 from integrations.claude_code.event_mapper import normalize_claude_event
+from integrations.codex.event_mapper import normalize_codex_event
 from serial_ports import choose_port, enumerate_ports
 
 try:
@@ -29,7 +30,7 @@ MAX_BODY = 4096
 DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.9.1-distribution-ready"
+HOST_VERSION = "0.10.0-multi-agent"
 
 
 class RequestCancelled(Exception):
@@ -430,20 +431,27 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict): raise ValueError("JSON object required")
             if self.path == "/api/v1/events":
-                event = normalize_claude_event(body)
+                source = body.get("source")
+                event = normalize_codex_event(body) if source == "codex" else normalize_claude_event(body)
                 lifecycle.ingest(event)
                 self.send_response(204)
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 return
             if self.path == "/api/v1/events/test":
-                if body:
-                    raise ValueError("test event endpoint does not accept a payload")
+                if set(body) - {"source"}:
+                    raise ValueError("test event accepts only a source")
                 event_id = "dashboard-" + uuid.uuid4().hex
-                event = normalize_claude_event({
-                    "source": "claude-code", "session_id": "dashboard-test",
+                source = body.get("source", "claude-code")
+                if source not in ("claude-code", "codex"):
+                    raise ValueError("unsupported test event source")
+                event_payload = {
+                    "source": source, "session_id": "dashboard-test",
                     "event": "UserPromptSubmit", "event_id": event_id,
-                })
+                }
+                event = (normalize_codex_event({"hook_event_name": "UserPromptSubmit",
+                         "session_id": "dashboard-test", "event_id": event_id})
+                         if source == "codex" else normalize_claude_event(event_payload))
                 lifecycle.ingest(event, diagnostic=True)
                 result = lifecycle.wait_for_event(event_id, bridge.get_timeout() + 1.0)
                 if result is None:
@@ -465,7 +473,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/v1/config": result = bridge.set_timeout(body.get("timeout_seconds"))
             elif self.path == "/api/v1/state":
                 if lifecycle.status()["mode"] != "MANUAL":
-                    self._json(409, {"error": "Manual state control is disabled in CLAUDE_CODE mode"})
+                    self._json(409, {"error": "Manual state control is disabled in automatic mode"})
                     return
                 result = bridge.set_state(body.get("state"), body.get("timeout_seconds"))
                 lifecycle.note_manual_confirmation(result["state"])

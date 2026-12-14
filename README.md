@@ -2,11 +2,11 @@
   <img src="assets/tinyphos-banner.svg" alt="tinyPhos — Your AI coding companion, brought to life." width="100%">
 </p>
 
-# What is tinyPhos?
+# One companion. Multiple AI coding assistants.
 
-tinyPhos is a small, expressive desktop companion for your AI coding assistant.
+tinyPhos is a small, expressive desktop companion for Claude Code and OpenAI Codex.
 
-Powered by the Seeed Studio Wio Terminal, it brings Claude Code's activity to life through animated eyes, colors, expressions and sounds. See when your assistant is thinking, working, waiting for your input or has finished a task—without constantly checking your terminal.
+Powered by the Seeed Studio Wio Terminal, it brings coding assistant activity to life through animated eyes, colors, expressions and sounds. See when an assistant is thinking, working, waiting for your input or has finished a task—without constantly checking your terminal.
 
 A little personality for your development workspace.
 
@@ -18,7 +18,7 @@ A little personality for your development workspace.
 - Check your terminal less often.
 - Add a little personality to your workspace.
 
-The host and Wio communicate over USB on your computer. tinyPhos does not need an additional cloud service. Claude Code itself still requires its usual environment and connectivity.
+The host and Wio communicate over USB on your computer. tinyPhos does not need an additional cloud service. Each assistant uses its usual environment and connectivity.
 
 ### Meet the expressions
 
@@ -49,7 +49,7 @@ These previews show the Classic eye style. The Wio also offers Robot and Cute st
 - Motion-sensitive gaze, tilt tracking and shake reactions.
 - State sounds with a physical mute control.
 - A local web Control Center and USB communication.
-- Optional automatic Claude Code integration.
+- Optional Claude Code and Codex integrations, subject to each agent's native hook support and trust settings.
 - Standalone setup; VS Code is not needed for everyday use.
 
 ## Getting started & using tinyPhos
@@ -59,17 +59,17 @@ These previews show the Classic eye style. The Wio also offers Robot and Cute st
 - A Seeed Studio Wio Terminal.
 - A USB data cable.
 - A computer with Python 3.9 or newer.
-- Claude Code, if you want automatic activity notifications.
+- Claude Code or Codex, if you want automatic activity notifications.
 
 ### Install
 
 1. Download and extract the tinyPhos distribution ZIP.
 2. Install the tinyPhos firmware on the Wio Terminal. If it is already programmed, skip this step. See [Firmware installation](docs/FIRMWARE_INSTALLATION.md).
 3. Run **Setup** and choose **1 — Install / Update Host Environment**.
-4. Optionally install Claude Code hooks for one project or globally (details below).
+4. Optionally configure Claude Code or Codex hooks (details below).
 5. Connect the programmed Wio Terminal over USB.
 6. Run **Start**.
-7. In the Control Center, refresh devices, select the Wio's serial port, and press **Connect**. Choose MANUAL or CLAUDE CODE mode.
+7. In the Control Center, refresh devices, select the Wio's serial port, and press **Connect**. Choose MANUAL, CLAUDE CODE, CODEX or AUTO mode.
 
 The launcher names are:
 
@@ -89,29 +89,21 @@ python3 stop.py
 
 On Windows PowerShell, use `py -3 setup.py`, `py -3 start.py`, and `py -3 stop.py`. Setup creates a local Python environment and installs the host dependency. It does not need administrator access. The Control Center is available only on your computer at `http://127.0.0.1:8765`.
 
-### Claude Code integration
+### Supported agents
 
-Claude Code hooks are small notifications that tell tinyPhos what Claude Code is doing. When Claude starts thinking, uses a tool, needs your permission or completes a task, tinyPhos can react automatically.
+Claude Code and Codex use their own native command hook formats. The tinyPhos adapters send allowlisted lifecycle metadata to the shared local host bridge. Codex requires native hook support and user trust review; project hooks load only for trusted projects. See [Codex setup](docs/CODEX_SETUP.md) for scope and event coverage.
 
 Choose one setup scope to avoid duplicate events:
 
-**For one project**
-
-1. Run Setup.
-2. Choose **2 — Install Claude Code Hooks — Project**.
-3. Select the project folder and confirm.
-
-**For all your Claude Code projects**
-
-1. Run Setup.
-2. Choose **3 — Install Claude Code Hooks — Global**.
-3. Confirm the global installation.
+Run Setup and choose **2 — Configure Claude Code**, then select project or global scope.
 
 Setup preserves existing Claude Code settings and hooks. It can also remove tinyPhos hooks without deleting other settings. Choose only one scope to avoid duplicate events. See [Claude Code setup](docs/CLAUDE_CODE_SETUP.md) for details.
 
+For Codex, choose **3 — Configure Codex** in Setup. Project hooks go in the selected project's `.codex/hooks.json`; global hooks go under `CODEX_HOME` (normally `~/.codex`). Codex reviews and trusts hooks in its own interface. In AUTO mode, Claude Code and Codex sessions can run at the same time and share the Wio display.
+
 ### Privacy
 
-The optional adapter runs on your computer and sends allowlisted lifecycle metadata to the local Control Center; it does not forward prompts, tool contents, commands, transcripts, file contents or credentials. The host and Wio communicate over local USB. tinyPhos adds no cloud relay or telemetry. Claude Code itself may use its own network services.
+The optional adapters run on your computer and send allowlisted lifecycle metadata to the local Control Center; they do not forward prompts, tool contents, commands, transcripts, file contents or credentials. The host and Wio communicate over local USB. tinyPhos adds no cloud relay or telemetry. The coding assistants may use their own network services.
 
 ### Use the Control Center
 
@@ -119,10 +111,12 @@ Run **Start**, connect the Wio from the dashboard, then choose a mode:
 
 - **MANUAL** — Explore expressions and control the device from the dashboard.
 - **CLAUDE CODE** — Let tinyPhos respond to Claude Code activity.
+- **CODEX** — Let tinyPhos respond to Codex activity.
+- **AUTO** — Accept activity from both agents.
 
 Use **Stop** when you are finished. The host does not install a background service or start automatically at login.
 
-For motion, controls and mute, see [Physical controls](docs/HARDWARE_CONTROLS.md). For privacy and troubleshooting, see [Host and Claude Code setup](docs/CLAUDE_CODE_SETUP.md) and [USB setup](docs/USB_SETUP.md).
+For motion, controls and mute, see [Physical controls](docs/HARDWARE_CONTROLS.md). For setup and troubleshooting, see [Claude Code setup](docs/CLAUDE_CODE_SETUP.md), [Codex setup](docs/CODEX_SETUP.md) and [USB setup](docs/USB_SETUP.md).
 
 ### Supported platforms
 
@@ -133,7 +127,7 @@ The Python host tests include simulated cross-platform path and process cases. T
 
 ## For developers
 
-tinyPhos uses the Seeed Studio Wio Terminal, C++ firmware, Arduino, PlatformIO, a Python host, a local web dashboard and Claude Code hooks. VS Code is optional.
+tinyPhos uses the Seeed Studio Wio Terminal, C++ firmware, Arduino, PlatformIO, a Python host, a local web dashboard and native Claude Code and Codex hooks. VS Code is optional.
 
 Common checks from the project directory:
 

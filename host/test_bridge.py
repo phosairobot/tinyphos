@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import bridge
+from integrations.codex.hook_adapter import sanitized_event
 
 
 class FakeSerial:
@@ -259,6 +260,30 @@ class BridgeTests(unittest.TestCase):
             code, _ = invoke({**payload, "prompt":"sensitive"})
             self.assertEqual(code, 400)
             self.assertEqual(len(manager.events), 1)
+
+    def test_rest_codex_hook_event_is_normalized_without_usb_wait(self):
+        class FakeLifecycle:
+            def __init__(self): self.events = []
+            def ingest(self, event): self.events.append(event)
+        manager = FakeLifecycle()
+        handler = bridge.Handler.__new__(bridge.Handler)
+        native = {"session_id": "actual-session", "hook_event_name": "PermissionRequest",
+                  "tool_name": "Bash", "tool_use_id": "t-1", "tool_input": {"command": "private"}}
+        payload = sanitized_event(native)
+        self.assertNotIn("tool_input", payload)
+        encoded = json.dumps(payload).encode()
+        handler.headers = {"Content-Type": "application/json", "Content-Length": str(len(encoded))}
+        handler.path = "/api/v1/events"
+        handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+        handler._guard = lambda app=False: True
+        handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+        handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+        with patch.object(bridge, "lifecycle", manager), patch.object(bridge, "bridge", self.bridge), \
+             patch.object(self.bridge, "set_state", side_effect=AssertionError("HTTP must not wait for USB")):
+            handler.do_POST()
+        self.assertEqual(handler.response_code, 204)
+        self.assertEqual(manager.events[0].source, "codex")
+        self.assertEqual(manager.events[0].kind, "permission_waiting")
 
     def test_dashboard_claude_event_uses_lifecycle_dispatch_and_reports_ack(self):
         manager = bridge.AgentLifecycleManager(

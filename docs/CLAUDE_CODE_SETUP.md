@@ -1,6 +1,6 @@
 # Claude Code Integration Setup
 
-Host version: `0.9.1-distribution-ready`. The current firmware baseline is `0.8.1-emotional-eyes-fix`; this host setup does not modify firmware.
+Host version: `0.10.0-multi-agent`. The current firmware baseline is `0.8.1-emotional-eyes-fix`; this host setup does not modify firmware.
 
 ## Compatibility
 

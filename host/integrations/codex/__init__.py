@@ -1,0 +1,1 @@
+"""Native Codex hook integration."""

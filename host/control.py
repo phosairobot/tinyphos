@@ -303,6 +303,21 @@ def main():
         py = ensure_venv()
         installer = HOST_DIR / "integrations" / "claude_code" / "install_hooks.py"
         return subprocess.call([str(py), str(installer), *args], cwd=ROOT)
+    if action in ("install-codex-project", "uninstall-codex-project", "verify-codex-project",
+                  "install-codex-global", "uninstall-codex-global", "verify-codex-global"):
+        op, scope = action.split("-", 2)[0], action.rsplit("-", 1)[1]
+        op = {"install": "install", "uninstall": "uninstall", "verify": "verify"}[op]
+        args = [op, "--scope", scope]
+        confirmed = "--yes" in sys.argv[2:]
+        if scope == "project":
+            project = next((arg for arg in sys.argv[2:] if arg != "--yes"), "")
+            if not project or not Path(project).expanduser().is_dir():
+                print("Project path must be an existing directory.", file=sys.stderr); return 2
+            args += ["--project", str(Path(project).expanduser().resolve())]
+        if confirmed: args.append("--yes")
+        py = ensure_venv()
+        installer = HOST_DIR / "integrations" / "codex" / "install_hooks.py"
+        return subprocess.call([str(py), str(installer), *args], cwd=ROOT)
     if action == "test-claude":
         py = ensure_venv()
         return subprocess.call([str(py), "-m", "unittest", "discover", "-s", str(HOST_DIR),

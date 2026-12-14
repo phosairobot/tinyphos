@@ -37,7 +37,7 @@ def load_mode_preference(path):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         mode = data.get("mode") if isinstance(data, dict) else None
-        return mode if mode in ("MANUAL", "CLAUDE_CODE") else "MANUAL"
+        return mode if mode in ("MANUAL", "CLAUDE_CODE", "CODEX", "AUTO") else "MANUAL"
     except (OSError, ValueError, TypeError):
         return "MANUAL"
 
@@ -108,7 +108,7 @@ class AgentLifecycleManager:
         self._desired_event_id = None
         self._last_result = "NONE"
         self._last_error = ""
-        self._integration_state = "BRIDGE_OFFLINE" if self._mode == "CLAUDE_CODE" else "DISABLED"
+        self._integration_state = "BRIDGE_OFFLINE" if self._mode != "MANUAL" else "DISABLED"
         self._version = 0
         self._attempted_version = 0
         self._blocked_after_failure = False
@@ -125,8 +125,8 @@ class AgentLifecycleManager:
 
     def configure(self, mode):
         with self._condition:
-            if mode not in ("MANUAL", "CLAUDE_CODE"):
-                raise ValueError("mode must be MANUAL or CLAUDE_CODE")
+            if mode not in ("MANUAL", "CLAUDE_CODE", "CODEX", "AUTO"):
+                raise ValueError("mode must be MANUAL, CLAUDE_CODE, CODEX, or AUTO")
             if self._pending is not None:
                 raise RuntimeError("Wait for the pending USB state command before changing mode")
             changed = mode != self._mode
@@ -168,8 +168,8 @@ class AgentLifecycleManager:
                       "command_sent": None, "ack_received": False,
                       "ignored_reason": None, "complete": False}
             self._store_result(event.event_id, record)
-            if self._mode != "CLAUDE_CODE":
-                record["ignored_reason"] = ("Automatic integration is disabled"
+            if not self._source_enabled(event.source):
+                record["ignored_reason"] = ("This source is disabled"
                                              f" (mode={self._mode})")
                 record["desired_state"] = self._desired
                 record["complete"] = True
@@ -413,7 +413,7 @@ class AgentLifecycleManager:
             self._confirmed = None
             self._pending = None
             self._blocked_after_failure = True
-            self._integration_state = "BRIDGE_OFFLINE" if self._mode == "CLAUDE_CODE" else "DISABLED"
+            self._integration_state = "BRIDGE_OFFLINE" if self._mode != "MANUAL" else "DISABLED"
             self._condition.notify_all()
 
     def note_manual_confirmation(self, state):
@@ -426,9 +426,11 @@ class AgentLifecycleManager:
         with self._condition:
             self._desired = self._effective_state(time.monotonic())
             return {
-                "host_version": "0.9.1-distribution-ready",
+                "host_version": "0.10.0-multi-agent",
                 "mode": self._mode,
-                "integration_enabled": self._mode == "CLAUDE_CODE",
+                "integration_enabled": self._mode != "MANUAL",
+                "enabled_integrations": self._enabled_integrations(),
+                "active_agents": sorted({s.source for s in self._sessions.values() if s.active}),
                 "integration_state": self._integration_state,
                 "desired_state": self._desired,
                 "confirmed_state": self._confirmed,
@@ -471,7 +473,7 @@ class AgentLifecycleManager:
         return overlay_state
 
     def _active_integration_state(self):
-        if self._mode != "CLAUDE_CODE":
+        if self._mode == "MANUAL":
             return "DISABLED"
         if self._pending:
             return "SENDING"
@@ -483,6 +485,16 @@ class AgentLifecycleManager:
         if self._last_error:
             return "ERROR"
         return "READY"
+
+    def _enabled_integrations(self):
+        if self._mode == "MANUAL": return []
+        if self._mode == "CLAUDE_CODE": return ["claude_code"]
+        if self._mode == "CODEX": return ["codex"]
+        return ["claude_code", "codex"]
+
+    def _source_enabled(self, source):
+        return source == "claude-code" and self._mode in ("CLAUDE_CODE", "AUTO") or \
+               source == "codex" and self._mode in ("CODEX", "AUTO")
 
     def _purge_urgent(self, now):
         kept = []
@@ -516,7 +528,7 @@ class AgentLifecycleManager:
                 if self._desired != before:
                     self._version += 1
                 self._purge_urgent(now)
-                if self._mode != "CLAUDE_CODE":
+                if self._mode == "MANUAL":
                     self._condition.wait(timeout=0.25)
                     continue
                 if self._pending:
