@@ -2,12 +2,13 @@
 #include <Arduino.h>
 #include "SerialProtocol.h"
 #include "../agent/AgentStateMachine.h"
+#include "../../include/AgentIdentity.h"
 
 enum class BridgeState : uint8_t { Disconnected, Handshaking, Connected };
 
 class SerialTransport {
  public:
-  using StateHandler = bool (*)(AgentState state, void* context);
+  using StateHandler = bool (*)(AgentState state,AgentIdentity agent,void* context);
   void begin();
   void update(uint32_t now);
   void setStateHandler(StateHandler handler,void* context) { stateHandler_=handler; stateHandlerContext_=context; }
@@ -29,7 +30,7 @@ class SerialTransport {
   struct TxMessage { char data[TxMessageCapacity]; uint16_t length,offset; };
   char rx_[RxCapacity]{};
   TxMessage tx_[TxCapacity]{};
-  struct RecentRequest { char id[25]{}; char state[25]{}; char error[24]{}; };
+  struct RecentRequest { char id[25]{}; char state[25]{}; char agent[25]{}; char error[24]{}; };
   RecentRequest recent_[8]{};
   uint8_t txHead_=0,txTail_=0,txCount_=0,recentCount_=0,recentNext_=0;
   size_t rxLength_=0;
@@ -47,11 +48,11 @@ class SerialTransport {
   void receiveByte(char c,uint32_t now);
   void processLine(uint32_t now);
   void queueError(const char* id,const char* code);
-  void queueAck(const char* id,bool duplicate=false);
-  void queueStateAck(const char* id,const char* state,bool duplicate=false);
+  void queueAck(const char* id,bool duplicate=false,bool hello=false);
+  void queueStateAck(const char* id,const char* state,const char* agent,bool duplicate=false);
   void queueStatus(const char* id);
   void queueText(const char* text);
   int8_t findRecent(const char* id) const;
-  void remember(const char* id,const char* state=nullptr,const char* error=nullptr);
+  void remember(const char* id,const char* state=nullptr,const char* error=nullptr,const char* agent=nullptr);
   void flushTx();
 };

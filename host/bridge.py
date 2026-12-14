@@ -44,6 +44,8 @@ class DeviceBridge:
         self.port = ""
         self.state = "DISCONNECTED"
         self.firmware = ""
+        self.agent_identity_supported = False
+        self.confirmed_agent = None
         self.ack_latency_ms = None
         self.timeout_seconds = DEFAULT_TIMEOUT
         self.last_error = ""
@@ -72,6 +74,7 @@ class DeviceBridge:
                 "connected": self.state == "CONNECTED",
                 "port": self.port or None, "serial_open": bool(self.ser and self.ser.is_open),
                 "firmware": self.firmware or None, "ack_latency_ms": self.ack_latency_ms,
+                "agent_identity_supported": self.agent_identity_supported,
                 "timeout_seconds": self.timeout_seconds, "last_error": self.last_error,
                 "last_confirmed_state": self.last_confirmed_state,
                 "pending_state": self.pending_state,
@@ -137,6 +140,8 @@ class DeviceBridge:
             self.ser, self.port = ser, port
             self.state = "HANDSHAKING"
             self.firmware = ""
+            self.agent_identity_supported = False
+            self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
             self.last_confirmed_state = None
@@ -158,6 +163,8 @@ class DeviceBridge:
                 raise RuntimeError("A USB request is already pending")
             self.state = "HANDSHAKING"
             self.firmware = ""
+            self.agent_identity_supported = False
+            self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
             event, cancel = self._prepare_request_locked("hello", None)
@@ -165,9 +172,11 @@ class DeviceBridge:
         self._start_worker(generation, event, cancel, "hello", None, timeout, stabilize=False)
         return {"ok": True, "state": "HANDSHAKING", "port": self.port, "timeout_seconds": timeout}
 
-    def set_state(self, state, timeout_seconds=None, lifecycle=False):
+    def set_state(self, state, timeout_seconds=None, lifecycle=False, agent="tinyPhos"):
         if not isinstance(state, str) or state not in VALID_STATES:
             raise ValueError("state must be one of the defined AgentState values")
+        if agent not in ("tinyPhos", "CLAUDE_CODE", "CODEX", "AUTO"):
+            raise ValueError("agent must be tinyPhos, CLAUDE_CODE, CODEX, or AUTO")
         if timeout_seconds is not None:
             self.set_timeout(timeout_seconds)
         with self.lock:
@@ -177,7 +186,8 @@ class DeviceBridge:
                 raise RuntimeError("A USB request is already pending")
             event, cancel = self._prepare_request_locked("set_state", state)
             generation, timeout = self.generation, self.timeout_seconds
-        self._start_worker(generation, event, cancel, "set_state", state, timeout, stabilize=False)
+        self._start_worker(generation, event, cancel, "set_state", state, timeout,
+                           stabilize=False, requested_agent=agent)
         if not event.wait(timeout + 1.0):
             cancelled_worker = None
             expired = False
@@ -208,7 +218,8 @@ class DeviceBridge:
                     raise TimeoutError(result)
                 raise RuntimeError(result)
             return {"ok": True, "state": state, "result": result,
-                    "ack_latency_ms": self.ack_latency_ms}
+                    "ack_latency_ms": self.ack_latency_ms,
+                    "agent": self.confirmed_agent}
 
     def _prepare_request_locked(self, kind, requested_state):
         self.request_pending = True
@@ -219,13 +230,16 @@ class DeviceBridge:
             self.last_command_result = f"PENDING {requested_state}"
         return self.active_event, self.active_cancel
 
-    def _start_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize):
+    def _start_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize,
+                      requested_agent=None):
         worker = threading.Thread(target=self._request_worker,
-                                  args=(generation, event, cancel, kind, requested_state, timeout, stabilize),
+                                  args=(generation, event, cancel, kind, requested_state, timeout, stabilize,
+                                        requested_agent),
                                   daemon=True)
         worker.start()
 
-    def _request_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize):
+    def _request_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize,
+                        requested_agent=None):
         with self.lock:
             ser = self.ser
         if ser is None:
@@ -245,6 +259,8 @@ class DeviceBridge:
                 message = {"v": 1, "id": msg_id, "type": kind}
                 if kind == "set_state":
                     message["state"] = requested_state
+                    if requested_agent is not None:
+                        message["agent"] = requested_agent
                 wire = (json.dumps(message, separators=(",", ":")) + "\n").encode("ascii")
                 started = time.monotonic()
                 written = ser.write(wire)
@@ -284,9 +300,16 @@ class DeviceBridge:
                         self.ack_latency_ms = latency
                         if kind == "hello":
                             self.firmware = str(response.get("firmware") or "")
+                            capabilities = response.get("capabilities", [])
+                            self.agent_identity_supported = (isinstance(capabilities, list) and
+                                                             "agent_identity" in capabilities)
                             self.state = "CONNECTED"
                         else:
+                            ack_agent = response.get("agent")
+                            if ack_agent is not None and ack_agent != requested_agent:
+                                raise RuntimeError("ACK agent does not match the requested identity")
                             self.last_confirmed_state = requested_state
+                            self.confirmed_agent = ack_agent
                             self.last_command_result = f"CONFIRMED {requested_state}"
                         self.request_pending = False
                         self.pending_state = None
@@ -338,6 +361,8 @@ class DeviceBridge:
             port, self.port = self.port, ""
             self.state = "DISCONNECTED"
             self.firmware = ""
+            self.agent_identity_supported = False
+            self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
             self.request_pending = False
@@ -363,6 +388,8 @@ class DeviceBridge:
 bridge = DeviceBridge()
 lifecycle = AgentLifecycleManager(
     send_state=lambda state, timeout: bridge.set_state(state, timeout, lifecycle=True),
+    send_agent_state=lambda state, agent, timeout: bridge.set_state(
+        state, timeout, lifecycle=True, agent=agent),
     is_connected=bridge.is_connected,
     get_timeout=bridge.get_timeout,
     mode_config_path=default_mode_config_path(),
@@ -477,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(409, {"error": "Manual state control is disabled in automatic mode"})
                     return
                 result = bridge.set_state(body.get("state"), body.get("timeout_seconds"))
-                lifecycle.note_manual_confirmation(result["state"])
+                lifecycle.note_manual_confirmation(result["state"], result.get("agent"))
             else:
                 self._json(404, {"error": "not found"})
                 return

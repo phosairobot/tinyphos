@@ -88,14 +88,14 @@ void SerialTransport::processLine(uint32_t now) {
     remember(message.id);
     bridgeState_=BridgeState::Handshaking; handshakeAt_=now; pendingHeartbeat_=false;
     ++handshakeCount_;
-    queueAck(message.id);
+    queueAck(message.id,false,true);
     return;
   }
   const int8_t duplicateIndex=findRecent(message.id);
   if (duplicateIndex>=0) {
     const RecentRequest& previous=recent_[duplicateIndex];
     if (previous.error[0]) queueError(message.id,previous.error);
-    else if (previous.state[0]) queueStateAck(message.id,previous.state,true);
+    else if (previous.state[0]) queueStateAck(message.id,previous.state,previous.agent,true);
     else queueAck(message.id,true);
     return;
   }
@@ -119,14 +119,21 @@ void SerialTransport::processLine(uint32_t now) {
       queueError(message.id,"INVALID_STATE");
       return;
     }
-    if (!stateHandler_ || !stateHandler_(nextState,stateHandlerContext_)) {
+    AgentIdentity identity=AgentIdentity::TinyPhos;
+    if (message.hasAgent && !parseAgentIdentity(message.agent,identity)) {
+      remember(message.id,nullptr,"INVALID_AGENT");
+      queueError(message.id,"INVALID_AGENT");
+      return;
+    }
+    if (!stateHandler_ || !stateHandler_(nextState,identity,stateHandlerContext_)) {
       remember(message.id,nullptr,"STATE_HANDLER_UNAVAILABLE");
       queueError(message.id,"STATE_HANDLER_UNAVAILABLE");
       return;
     }
     const char* canonical=AgentStateMachine::stateToString(nextState);
-    remember(message.id,canonical);
-    queueStateAck(message.id,canonical);
+    const char* wireAgent=agentIdentityWireName(identity);
+    remember(message.id,canonical,nullptr,wireAgent);
+    queueStateAck(message.id,canonical,wireAgent);
     return;
   }
   if (!strcmp(message.type,"agent_event") || !strcmp(message.type,"set_state") ||
@@ -144,26 +151,28 @@ int8_t SerialTransport::findRecent(const char* id) const {
   return -1;
 }
 
-void SerialTransport::remember(const char* id,const char* state,const char* error) {
+void SerialTransport::remember(const char* id,const char* state,const char* error,const char* agent) {
   RecentRequest& entry=recent_[recentNext_];
   strncpy(entry.id,id,sizeof(entry.id)-1); entry.id[sizeof(entry.id)-1]='\0';
   if (state) { strncpy(entry.state,state,sizeof(entry.state)-1); entry.state[sizeof(entry.state)-1]='\0'; }
+  if (agent) { strncpy(entry.agent,agent,sizeof(entry.agent)-1); entry.agent[sizeof(entry.agent)-1]='\0'; }
   if (error) { strncpy(entry.error,error,sizeof(entry.error)-1); entry.error[sizeof(entry.error)-1]='\0'; }
   recentNext_=(recentNext_+1)%8;
   if (recentCount_<8) ++recentCount_;
 }
 
-void SerialTransport::queueAck(const char* id,bool duplicate) {
+void SerialTransport::queueAck(const char* id,bool duplicate,bool hello) {
   char out[TxMessageCapacity];
   if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"duplicate\":true}",id);
+  else if (hello) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\",\"capabilities\":[\"agent_identity\"]}",id,AppConfig::FirmwareVersion);
   else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\"}",id,AppConfig::FirmwareVersion);
   queueText(out);
 }
 
-void SerialTransport::queueStateAck(const char* id,const char* state,bool duplicate) {
+void SerialTransport::queueStateAck(const char* id,const char* state,const char* agent,bool duplicate) {
   char out[TxMessageCapacity];
-  if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\",\"duplicate\":true}",id,state);
-  else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\"}",id,state);
+  if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\",\"agent\":\"%s\",\"duplicate\":true}",id,state,agent);
+  else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\",\"agent\":\"%s\"}",id,state,agent);
   queueText(out);
 }
 

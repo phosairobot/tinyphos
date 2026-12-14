@@ -8,6 +8,8 @@ Manual calibration is incremental: 30 samples are averaged while each sample rem
 
 The renderer uses `TFT_eSPI` as supplied/configured by the Wio board support package. There is no full-screen sprite: at 16 bits per pixel a 320×240 sprite is 153,600 bytes, leaving too little of the SAMD51's 192 KB RAM for a robust application. Static eye bases are redrawn only after style/color/expression changes or a blink. Gaze movement restores the previous pupil disks in orbit color and paints the new pupil positions, avoiding repeated eye-bound fills. The achieved frame rate and tearing need physical measurement.
 
+Firmware 0.9.0 adds a small `AgentDisplay` header and footer. The header redraws only when identity changes; the nine procedural status icons redraw only when state or its lifecycle color changes. Eye sprites are 116×160 pixels and occupy y=40–199, leaving separate header (y=0–23) and footer (y=204–239) regions. The optional `agent` field shares the existing `set_state` request and ACK, keeping one pending USB request; older firmware ignores it and continues to confirm the state.
+
 ## Milestone 2 architecture decision
 
 M2 uses USB CDC JSON Lines as the only active communication transport. The PlatformIO project has a single `seeed_wio_terminal` environment with no wireless libraries or Wi-Fi source files. A previous RTL8720/eRPC experiment was retired after unreliable operation; it is retained here only as project history, not as buildable code or setup instructions.

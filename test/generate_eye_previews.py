@@ -7,7 +7,7 @@ import tempfile
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "docs" / "previews" / "emotional-eyes-0.8.1.png"
+OUTPUT = ROOT / "docs" / "previews" / "agent-display-0.9.0.png"
 STATES = ["OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"]
 STYLES = ["classic", "robot", "cute"]
 W, H = 320, 240
@@ -41,7 +41,8 @@ def main():
         subprocess.run([
             "c++", "-std=c++11", "-O2", "-Itest/preview_mocks", "-Itest/mocks", "-Iinclude", "-Isrc/graphics",
             "test/render_eye_previews.cpp", "src/graphics/EyeRenderer.cpp",
-            "src/graphics/EyeExpressionController.cpp", "src/agent/AgentVisualProfiles.cpp", "-o", str(binary),
+            "src/graphics/EyeExpressionController.cpp", "src/graphics/AgentDisplay.cpp",
+            "src/agent/AgentVisualProfiles.cpp", "-o", str(binary),
         ], cwd=ROOT, check=True)
         binary_dir = temp / "ppm"
         binary_dir.mkdir()

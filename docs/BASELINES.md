@@ -1,8 +1,8 @@
 # Preserved firmware baselines
 
-## Current firmware source: `0.8.1-emotional-eyes-fix`
+## Firmware source baseline: `0.8.1-emotional-eyes-fix`
 
-This is the firmware source present in the project checkout and the baseline preserved by the documentation and distribution work. It has not been changed. No separate 0.8.1 archive is present in `backups/`.
+This baseline is preserved at Git commit `2270198` on `feature/codex-integration` and in a local Git bundle made before the agent-display changes. The Wio Terminal PlatformIO build measured 8,984 bytes static RAM and 90,848 bytes Flash before the change. Firmware `0.9.0-agent-display` is the proposed successor and still requires physical validation.
 
 ## `0.7.1-claude-stable`
 

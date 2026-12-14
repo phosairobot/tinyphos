@@ -14,12 +14,14 @@ from integrations.codex.hook_adapter import sanitized_event
 class FakeSerial:
     instances = []
 
-    def __init__(self, respond=True, ack_delay=0.0, wrong_id=False, wrong_state=False):
+    def __init__(self, respond=True, ack_delay=0.0, wrong_id=False, wrong_state=False,
+                 agent_capable=False):
         self.is_open = True
         self.respond = respond
         self.ack_delay = ack_delay
         self.wrong_id = wrong_id
         self.wrong_state = wrong_state
+        self.agent_capable = agent_capable
         self.rx = queue.Queue()
         self.writes = []
         FakeSerial.instances.append(self)
@@ -32,8 +34,12 @@ class FakeSerial:
         if self.respond:
             reply = {"v": 1, "id": "wrong-id" if self.wrong_id else request["id"],
                      "type": "ack", "device": "tinyPhos", "firmware": "0.5.0-lifecycle"}
+            if request["type"] == "hello" and self.agent_capable:
+                reply["capabilities"] = ["agent_identity"]
             if request["type"] == "set_state":
                 reply["state"] = "IDLE" if self.wrong_state else request.get("state")
+                if self.agent_capable:
+                    reply["agent"] = request.get("agent")
             payload = (json.dumps(reply, separators=(",", ":")) + "\n").encode()
             if self.ack_delay:
                 timer = threading.Timer(self.ack_delay, self.rx.put, args=(payload,))
@@ -65,7 +71,7 @@ class BridgeTests(unittest.TestCase):
         self.ports_patch.start(); self.serial_patch.start(); self.settle_patch.start()
 
     def make_device(self, **kwargs):
-        self.device = FakeSerial()
+        self.device = FakeSerial(agent_capable=getattr(self, "agent_capable", False))
         return self.device
 
     def tearDown(self):
@@ -107,7 +113,21 @@ class BridgeTests(unittest.TestCase):
         command = json.loads(self.device.writes[-1])
         self.assertEqual(command["type"], "set_state")
         self.assertEqual(command["state"], "THINKING")
+        self.assertEqual(command["agent"], "tinyPhos")
+        self.assertIsNone(result["agent"])  # Legacy firmware ignores the optional extension.
         self.assertTrue(self.device.writes[-1].endswith(b"\n"))
+
+    def test_agent_identity_extension_and_ack_are_atomic_with_state(self):
+        self.agent_capable = True
+        self.connect()
+        self.assertTrue(self.bridge.status()["agent_identity_supported"])
+        result = self.bridge.set_state("THINKING", 1, agent="CODEX")
+        command = json.loads(self.device.writes[-1])
+        self.assertEqual(command, {"v": 1, "id": command["id"], "type": "set_state",
+                                   "state": "THINKING", "agent": "CODEX"})
+        self.assertEqual(result["agent"], "CODEX")
+        with self.assertRaisesRegex(ValueError, "agent must be"):
+            self.bridge.set_state("THINKING", 1, agent="MCP")
 
     def test_invalid_state_is_rejected_without_serial_write(self):
         self.connect()
@@ -204,7 +224,7 @@ class BridgeTests(unittest.TestCase):
             @staticmethod
             def status(): return {"mode": "MANUAL"}
             @staticmethod
-            def note_manual_confirmation(state): pass
+            def note_manual_confirmation(state, agent=None): pass
         with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", ManualLifecycle):
             self.bridge.connect(self.port.device, 1)
             self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))

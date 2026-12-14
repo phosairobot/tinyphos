@@ -111,20 +111,21 @@ bool serialProtocolSafeId(const char* id) {
 bool serialProtocolParse(const char* json,size_t length,SerialProtocolMessage& out) {
   memset(&out,0,sizeof(out)); out.version=-1;
   Parser p={json,length,0}; p.ws(); if (p.pos>=p.length||p.text[p.pos++]!='{') return false;
-  bool haveId=false,haveType=false,haveVersion=false,haveState=false;
+  bool haveId=false,haveType=false,haveVersion=false,haveState=false,haveAgent=false;
   p.ws(); if (p.pos<p.length&&p.text[p.pos]=='}') return false;
   for (;;) {
     char key[24]; if (!p.string(key,sizeof(key))) return false;
     p.ws(); if (p.pos>=p.length||p.text[p.pos++]!=':') return false; p.ws();
-    if (!strcmp(key,"id") || !strcmp(key,"type") || !strcmp(key,"state")) {
-      const bool isId=!strcmp(key,"id"), isType=!strcmp(key,"type");
-      bool& present=isId?haveId:(isType?haveType:haveState);
-      char* dest=isId?out.id:(isType?out.type:out.state);
-      const size_t cap=isId?sizeof(out.id):(isType?sizeof(out.type):sizeof(out.state));
+    if (!strcmp(key,"id") || !strcmp(key,"type") || !strcmp(key,"state") || !strcmp(key,"agent")) {
+      const bool isId=!strcmp(key,"id"), isType=!strcmp(key,"type"), isAgent=!strcmp(key,"agent");
+      bool& present=isId?haveId:(isType?haveType:(isAgent?haveAgent:haveState));
+      char* dest=isId?out.id:(isType?out.type:(isAgent?out.agent:out.state));
+      const size_t cap=isId?sizeof(out.id):(isType?sizeof(out.type):(isAgent?sizeof(out.agent):sizeof(out.state)));
       bool truncated=false;
-      if (present || !p.string(dest,cap,!isId&&!isType?&truncated:nullptr)) return false;
+      if (present || !p.string(dest,cap,!isId&&!isType&&!isAgent?&truncated:nullptr)) return false;
       present=true;
-      if (!isId && !isType) out.hasState=true;
+      if (isAgent) out.hasAgent=true;
+      else if (!isId && !isType) out.hasState=true;
     } else if (!strcmp(key,"v")) {
       char number[16]; bool isString=false;
       if (haveVersion || !p.value(0,number,sizeof(number),&isString) || isString) return false;

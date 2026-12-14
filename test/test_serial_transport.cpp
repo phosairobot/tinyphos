@@ -6,10 +6,11 @@
 #include <iostream>
 
 TestSerial Serial;
-struct Context { AgentStateMachine machine; unsigned calls=0; };
-bool handleState(AgentState state,void* context) {
+struct Context { AgentStateMachine machine; AgentIdentity identity=AgentIdentity::TinyPhos; unsigned calls=0; };
+bool handleState(AgentState state,AgentIdentity identity,void* context) {
   Context* value=static_cast<Context*>(context);
   value->machine.setState(state);
+  value->identity=identity;
   ++value->calls;
   return true;
 }
@@ -22,18 +23,20 @@ int main() {
   Serial.feed("{\"v\":1,\"id\":\"h1\",\"type\":\"hello\"}\n");
   transport.update(1);
   assert(Serial.output.find("\"type\":\"ack\"")!=std::string::npos);
+  assert(Serial.output.find("agent_identity")!=std::string::npos);
   Serial.clearOutput();
 
   const char* command="{\"v\":1,\"id\":\"s1\",\"type\":\"set_state\",\"state\":\"THINKING\"}\n";
   Serial.feed(command); transport.update(2);
   assert(context.machine.getState()==AgentState::THINKING);
+  assert(context.identity==AgentIdentity::TinyPhos);
   assert(context.calls==1);
-  assert(Serial.output.find("\"id\":\"s1\",\"type\":\"ack\",\"state\":\"THINKING\"")!=std::string::npos);
+  assert(Serial.output.find("\"id\":\"s1\",\"type\":\"ack\",\"state\":\"THINKING\",\"agent\":\"tinyPhos\"")!=std::string::npos);
   Serial.clearOutput();
 
   Serial.feed(command); transport.update(3);
   assert(context.calls==1);
-  assert(Serial.output.find("\"state\":\"THINKING\",\"duplicate\":true")!=std::string::npos);
+  assert(Serial.output.find("\"state\":\"THINKING\",\"agent\":\"tinyPhos\",\"duplicate\":true")!=std::string::npos);
   Serial.clearOutput();
 
   Serial.feed("{\"v\":1,\"id\":\"bad1\",\"type\":\"set_state\",\"state\":\"THINK\"}\n");
@@ -42,14 +45,28 @@ int main() {
   assert(context.calls==1);
   assert(Serial.output.find("\"code\":\"INVALID_STATE\"")!=std::string::npos);
   Serial.clearOutput();
+  Serial.feed("{\"v\":1,\"id\":\"s2\",\"type\":\"set_state\",\"state\":\"THINKING\",\"agent\":\"CODEX\"}\n");
+  transport.update(5);
+  transport.update(6);
+  assert(context.machine.getState()==AgentState::THINKING);
+  assert(context.identity==AgentIdentity::Codex);
+  assert(context.calls==2);
+  assert(Serial.output.find("\"state\":\"THINKING\",\"agent\":\"CODEX\"")!=std::string::npos);
+  Serial.clearOutput();
+  Serial.feed("{\"v\":1,\"id\":\"bad-agent\",\"type\":\"set_state\",\"state\":\"IDLE\",\"agent\":\"OTHER\"}\n");
+  transport.update(7);
+  transport.update(8);
+  assert(context.calls==2);
+  assert(Serial.output.find("\"code\":\"INVALID_AGENT\"")!=std::string::npos);
+  Serial.clearOutput();
 
   Serial.feed("{\"v\":1,\"id\":\"bad2\",\"type\":\"set_state\"}\n");
-  transport.update(5);
+  transport.update(9);
   assert(Serial.output.find("\"code\":\"INVALID_STATE\"")!=std::string::npos);
   Serial.clearOutput();
   Serial.feed("{\"v\":1,\"id\":\"bad3\",\"type\":\"set_state\",\"state\":\"THINKING_BUT_INVALID_AND_TOO_LONG\"}\n");
-  transport.update(6);
-  transport.update(7); // RX is deliberately budgeted across application iterations.
+  transport.update(10);
+  transport.update(11); // RX is deliberately budgeted across application iterations.
   assert(Serial.output.find("\"code\":\"INVALID_STATE\"")!=std::string::npos);
   std::cout << "Serial transport state command tests passed\n";
 }

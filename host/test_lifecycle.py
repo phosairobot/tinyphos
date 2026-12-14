@@ -155,6 +155,63 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("disabled", result["ignored_reason"].lower())
         self.assertEqual(sent, [])
 
+    def test_agent_identity_follows_mode_and_selected_auto_session(self):
+        manager, _ = self.manager()
+        manager.configure("MANUAL")
+        self.assertEqual(manager.status()["desired_agent"], "tinyPhos")
+        manager.configure("CLAUDE_CODE")
+        self.assertEqual(manager.status()["desired_agent"], "CLAUDE_CODE")
+        manager.configure("CODEX")
+        self.assertEqual(manager.status()["desired_agent"], "CODEX")
+        manager.configure("AUTO")
+        self.assertEqual(manager.status()["desired_agent"], "AUTO")
+        manager.ingest(LifecycleEvent("codex", "cx", "cx-start", "session_started", "SessionStart"))
+        manager.ingest(ev("SessionStart", "session_started", "cc", "cc-start"))
+        self.assertEqual(manager.status()["desired_agent"], "CODEX")
+        manager.ingest(ev("UserPromptSubmit", "turn_started", "cc", "cc-prompt"))
+        self.assertEqual(manager.status()["desired_agent"], "CLAUDE_CODE")
+        manager.ingest(LifecycleEvent("codex", "cx", "cx-tool", "tool_started", "PreToolUse",
+                                      tool_name="Bash", tool_use_id="cx-tool-1"))
+        self.assertEqual(manager.status()["desired_state"], "WORKING")
+        self.assertEqual(manager.status()["desired_agent"], "CODEX")
+        manager.ingest(ev("PermissionRequest", "permission_waiting", "cc", "cc-permission"))
+        self.assertEqual(manager.status()["desired_state"], "WAITING_USER")
+        self.assertEqual(manager.status()["desired_agent"], "CLAUDE_CODE")
+        manager.ingest(ev("SessionEnd", "session_ended", "cc", "cc-end"))
+        self.assertEqual(manager.status()["desired_state"], "WORKING")
+        self.assertEqual(manager.status()["desired_agent"], "CODEX")
+        manager.ingest(LifecycleEvent("codex", "cx", "cx-end", "session_ended", "SessionEnd"))
+        self.assertEqual(manager.status()["desired_state"], "OFFLINE")
+        self.assertEqual(manager.status()["desired_agent"], "AUTO")
+
+    def test_agent_change_dispatches_when_lifecycle_state_is_unchanged(self):
+        sent = []
+        manager = AgentLifecycleManager(lambda state, timeout: {"ok": True, "state": state},
+            lambda: True, lambda: 1,
+            send_agent_state=lambda state, agent, timeout:
+                sent.append((state, agent)) or {"ok": True, "state": state, "agent": agent})
+        self.addCleanup(manager.close)
+        manager.configure("AUTO")
+        deadline = time.monotonic() + 1
+        while manager.status()["pending_state"] is not None and time.monotonic() < deadline:
+            time.sleep(.005)
+        manager.ingest(LifecycleEvent("codex", "cx", "cx-start", "session_started", "SessionStart"))
+        manager.ingest(ev("SessionStart", "session_started", "cc", "cc-start"))
+        manager.ingest(LifecycleEvent("codex", "cx", "turn-cx", "turn_started", "UserPromptSubmit"))
+        manager.ingest(LifecycleEvent("codex", "cx", "tool-cx", "tool_started", "PreToolUse",
+                                      tool_name="Bash", tool_use_id="tcx"))
+        manager.ingest(ev("UserPromptSubmit", "turn_started", "cc", "cc-turn"))
+        manager.ingest(ev("PreToolUse", "tool_started", "cc", "cc-tool", "Bash", "tcc"))
+        deadline = time.monotonic() + 1
+        while ("WORKING", "CODEX") not in sent and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertIn(("WORKING", "CODEX"), sent)
+        manager.ingest(LifecycleEvent("codex", "cx", "cx-end", "session_ended", "SessionEnd"))
+        deadline = time.monotonic() + 1
+        while ("WORKING", "CLAUDE_CODE") not in sent and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertIn(("WORKING", "CLAUDE_CODE"), sent)
+
     def test_mode_preference_persists_and_restores_without_sessions_or_pending(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "tinyphos" / "host.json"

@@ -35,6 +35,8 @@ void TinyPhosApp::begin() {
   eyes_.setColor(initialProfile.orbitColor565());
   eyes_.setExpression(toEyeExpression(initialProfile.futureExpression));
   eyes_.begin(display_);
+  agentDisplay_.setState(agentState_.getState(),initialProfile.orbitColor565());
+  agentDisplay_.begin(display_);
   buttons_.begin();
   if (AppConfig::BuzzerEnabled) buzzer_.begin(AppConfig::BuzzerPin);
   transport_.setStateHandler(&TinyPhosApp::handleRemoteState,this);
@@ -46,14 +48,16 @@ void TinyPhosApp::begin() {
   lastStatusDraw_=now;
 }
 
-bool TinyPhosApp::handleRemoteState(AgentState state,void* context) {
-  return static_cast<TinyPhosApp*>(context)->applyAgentState(state);
+bool TinyPhosApp::handleRemoteState(AgentState state,AgentIdentity agent,void* context) {
+  return static_cast<TinyPhosApp*>(context)->applyAgentState(state,agent);
 }
 
-bool TinyPhosApp::applyAgentState(AgentState state) {
+bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent) {
   const bool changed=agentState_.setState(state);
   const bool applyProfile=shouldApplyAgentVisualProfile(changed,remoteProfileActive_);
   remoteProfileActive_=true;
+  agentDisplay_.setAgent(agent);
+  agentDisplay_.setState(state,agentVisualProfile(state).orbitColor565());
   if (applyProfile) {
     const AgentVisualProfile& profile=agentVisualProfile(state);
     eyes_.setColor(profile.orbitColor565());
@@ -191,6 +195,7 @@ void TinyPhosApp::setDiagnosticMode(DiagnosticMode mode,uint32_t now) {
     eyes_.clearAndInvalidate();
     eyes_.setStyle(static_cast<EyeStyle>(style_));
     eyes_.update(now);
+    agentDisplay_.invalidate();
   }
   if (mode_==DiagnosticMode::SyntheticGaze) syntheticStarted_=now;
   if (mode_==DiagnosticMode::RawImu) rawNeutralCaptured_=false;
@@ -273,7 +278,10 @@ void TinyPhosApp::update(uint32_t now) {
       if (event.id==ButtonId::A) { style_=(style_+1)%static_cast<uint8_t>(EyeStyle::Count); eyes_.setStyle(static_cast<EyeStyle>(style_)); }
       else if (event.id==ButtonId::B) {
         color_=(color_+1)%5;
-        if (!remoteProfileActive_) eyes_.setColor(Colors[color_]);
+        if (!remoteProfileActive_) {
+          eyes_.setColor(Colors[color_]);
+          agentDisplay_.setState(agentState_.getState(),Colors[color_]);
+        }
       }
       else if (event.id==ButtonId::C) {
         if ((mode_==DiagnosticMode::RawImu || mode_==DiagnosticMode::Normal || mode_==DiagnosticMode::MotionDebug) && motion_.hasSample()) {
@@ -301,6 +309,7 @@ void TinyPhosApp::update(uint32_t now) {
     transport_.setRenderMetrics(fps_,maxFrameTimeUs_,eyes_.fullScreenClearCount(),eyes_.renderCount(),eyes_.invalidationCount());
     transport_.update(now);
   }
+  if (mode_==DiagnosticMode::Normal) agentDisplay_.update();
   if (mode_!=DiagnosticMode::Normal && now-lastStatusDraw_>=200) { lastStatusDraw_=now; drawStatus(now); }
 }
 

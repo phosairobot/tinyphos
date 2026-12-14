@@ -88,8 +88,9 @@ class AgentLifecycleManager:
     """
 
     def __init__(self, send_state, is_connected, get_timeout, mode_config_path=None,
-                 log_event=None):
+                 log_event=None, send_agent_state=None):
         self._send_state = send_state
+        self._send_agent_state = send_agent_state
         self._is_connected = is_connected
         self._get_timeout = get_timeout
         self._log_event = log_event
@@ -102,8 +103,12 @@ class AgentLifecycleManager:
         self._mode_config_path = Path(mode_config_path) if mode_config_path else None
         self._mode = load_mode_preference(self._mode_config_path) if self._mode_config_path else "MANUAL"
         self._desired = "OFFLINE"
+        self._desired_agent = self._mode_agent()
         self._confirmed = None
+        self._confirmed_agent = None
         self._pending = None
+        self._pending_agent = None
+        self._mode_sync_pending = False
         self._last_event = None
         self._event_results = {}
         self._event_context = {}
@@ -145,8 +150,12 @@ class AgentLifecycleManager:
                 self._seen_ids.clear()
                 self._seen_order.clear()
                 self._desired = "OFFLINE"
+                self._desired_agent = self._mode_agent()
+                self._mode_sync_pending = self._send_agent_state is not None
                 self._blocked_after_failure = False
                 self._last_result = "MODE CHANGED"
+                self._version += 1
+                self._desired_event_id = None
                 self._integration_state = self._active_integration_state()
                 self._condition.notify_all()
             return self.status()
@@ -195,6 +204,7 @@ class AgentLifecycleManager:
                 state = ("WAITING_USER" if probe.waiting_user else
                          "WORKING" if probe.has_work() else probe.base_state)
                 record["desired_state"] = state
+                source_agent = self._source_identity(event.source)
                 self._log_lifecycle(event, "OFFLINE", state, "diagnostic event")
                 if not self._is_connected():
                     record["ignored_reason"] = "Wio is not connected"
@@ -203,7 +213,7 @@ class AgentLifecycleManager:
                     record["ignored_reason"] = "Lifecycle event queue full"
                     record["complete"] = True
                 else:
-                    self._urgent.append({"state": state, "session": None,
+                    self._urgent.append({"state": state, "agent": source_agent, "session": None,
                                          "event_id": event.event_id, "created": now,
                                          "expires": now + 30.0, "diagnostic": True})
                 self._condition.notify_all()
@@ -215,6 +225,7 @@ class AgentLifecycleManager:
                 session = Session(event.source, event.session_id)
                 self._sessions[key] = session
             old_desired = self._effective_state(now)
+            old_agent = self._effective_agent(now)
             previous_state = self._session_state(session)
             session.last_event = event.original_event
             session.last_seen = now
@@ -234,13 +245,16 @@ class AgentLifecycleManager:
                                  "expires": now + TRANSIENT_TTL[generated_state]}
 
             self._desired = self._effective_state(now)
-            changed = self._desired != old_desired
+            self._desired_agent = self._effective_agent(now)
+            changed = self._desired != old_desired or self._desired_agent != old_agent
             if changed:
                 self._version += 1
                 self._desired_event_id = event.event_id
                 self._blocked_after_failure = False
                 if self._desired in IMPORTANT_STATES:
-                    self._enqueue_urgent(self._desired, key, event.event_id, now)
+                    selected_session = self._selected_session(now)
+                    self._enqueue_urgent(self._desired, selected_session, event.event_id, now,
+                                         self._desired_agent)
             record["desired_state"] = self._desired
             if not changed:
                 record["ignored_reason"] = "Event did not change the aggregated desired state"
@@ -409,14 +423,14 @@ class AgentLifecycleManager:
             session.base_state = "OFFLINE"
         return None
 
-    def _enqueue_urgent(self, state, session_key, event_id, now):
+    def _enqueue_urgent(self, state, session_key, event_id, now, agent):
         if not self._is_connected():
             # Keep only the current desired state while disconnected, never a
             # backlog of old tones/events. Connection-ready sync is coalesced.
             return
         if any(item["event_id"] == event_id for item in self._urgent):
             return
-        item = {"state": state, "session": session_key, "event_id": event_id,
+        item = {"state": state, "agent": agent, "session": session_key, "event_id": event_id,
                 "created": now, "expires": None if state == "WAITING_USER" else now + TRANSIENT_TTL[state]}
         if len(self._urgent) >= QUEUE_LIMIT:
             priority = {"DONE": 1, "SUCCESS": 1, "ERROR": 2, "WAITING_USER": 3}
@@ -442,8 +456,11 @@ class AgentLifecycleManager:
                 self._finish_event(item.get("event_id"), "Bridge handshake reset the queued event")
             self._urgent.clear()
             self._confirmed = None
+            self._confirmed_agent = None
             self._blocked_after_failure = False
             self._desired = self._effective_state(time.monotonic())
+            self._desired_agent = self._effective_agent(time.monotonic())
+            self._mode_sync_pending = self._mode == "MANUAL" and self._send_agent_state is not None
             self._version += 1
             self._integration_state = self._active_integration_state()
             self._condition.notify_all()
@@ -454,14 +471,17 @@ class AgentLifecycleManager:
                 self._finish_event(item.get("event_id"), "Wio disconnected before dispatch")
             self._urgent.clear()
             self._confirmed = None
+            self._confirmed_agent = None
             self._pending = None
+            self._pending_agent = None
             self._blocked_after_failure = True
             self._integration_state = "BRIDGE_OFFLINE" if self._mode != "MANUAL" else "DISABLED"
             self._condition.notify_all()
 
-    def note_manual_confirmation(self, state):
+    def note_manual_confirmation(self, state, agent=None):
         with self._condition:
             self._confirmed = state
+            self._confirmed_agent = agent if isinstance(agent, str) else None
             self._last_result = f"CONFIRMED {state}"
             self._condition.notify_all()
 
@@ -476,8 +496,11 @@ class AgentLifecycleManager:
                 "active_agents": sorted({s.source for s in self._sessions.values() if s.active}),
                 "integration_state": self._integration_state,
                 "desired_state": self._desired,
+                "desired_agent": self._effective_agent(time.monotonic()),
                 "confirmed_state": self._confirmed,
+                "confirmed_agent": self._confirmed_agent,
                 "pending_state": self._pending,
+                "pending_agent": self._pending_agent,
                 "last_event": self._last_event,
                 "active_sessions": sum(1 for session in self._sessions.values() if session.active),
                 "last_command_result": self._last_result,
@@ -486,9 +509,21 @@ class AgentLifecycleManager:
                 "urgent_queue_drops": self._queue_drops,
             }
 
-    def _base_aggregate(self):
-        states = []
-        for session in self._sessions.values():
+    def _mode_agent(self):
+        if self._mode == "MANUAL": return "tinyPhos"
+        if self._mode == "CLAUDE_CODE": return "CLAUDE_CODE"
+        if self._mode == "CODEX": return "CODEX"
+        return "AUTO"
+
+    @staticmethod
+    def _source_identity(source):
+        if source == "claude-code": return "CLAUDE_CODE"
+        if source == "codex": return "CODEX"
+        return "AUTO"
+
+    def _base_selection(self):
+        winner = ("OFFLINE", None)
+        for key, session in self._sessions.items():
             if not session.active:
                 continue
             if session.waiting_user:
@@ -497,10 +532,26 @@ class AgentLifecycleManager:
                 state = "WORKING"
             else:
                 state = session.base_state if session.base_state != "OFFLINE" else "IDLE"
-            states.append(state)
-        if not states:
-            return "OFFLINE"
-        return max(states, key=lambda state: BASE_PRIORITY.get(state, 0))
+            if BASE_PRIORITY.get(state, 0) > BASE_PRIORITY.get(winner[0], 0):
+                winner = (state, key)
+        return winner
+
+    def _selected_session(self, now):
+        base, key = self._base_selection()
+        if self._overlay and self._overlay["expires"] <= now:
+            self._overlay = None
+        if self._overlay and base != "WAITING_USER":
+            return self._overlay["session"]
+        return key
+
+    def _effective_agent(self, now):
+        if self._mode != "AUTO":
+            return self._mode_agent()
+        key = self._selected_session(now)
+        return self._source_identity(key[0]) if key else "AUTO"
+
+    def _base_aggregate(self):
+        return self._base_selection()[0]
 
     def _effective_state(self, now):
         base = self._base_aggregate()
@@ -567,11 +618,13 @@ class AgentLifecycleManager:
                     return
                 now = time.monotonic()
                 before = self._desired
+                before_agent = self._desired_agent
                 self._desired = self._effective_state(now)
-                if self._desired != before:
+                self._desired_agent = self._effective_agent(now)
+                if self._desired != before or self._desired_agent != before_agent:
                     self._version += 1
                 self._purge_urgent(now)
-                if self._mode == "MANUAL":
+                if self._mode == "MANUAL" and not self._mode_sync_pending:
                     self._condition.wait(timeout=0.25)
                     continue
                 if self._pending:
@@ -591,16 +644,19 @@ class AgentLifecycleManager:
                     index = max(range(len(self._urgent)), key=lambda i: priority.get(self._urgent[i]["state"], 0))
                     item = self._urgent.pop(index)
                     state = item["state"]
+                    agent = item.get("agent", self._desired_agent)
                     reason = "event"
                 else:
                     state = self._desired
+                    agent = self._desired_agent
                     reason = "sync"
                     if self._attempted_version >= self._version:
                         self._condition.wait(timeout=0.25)
                         continue
                 dispatch_event_id = item["event_id"] if item else self._desired_event_id
                 dispatch_context = self._event_context.get(dispatch_event_id)
-                if state not in VALID_STATES or state == self._confirmed:
+                same_agent = self._send_agent_state is None or agent == self._confirmed_agent
+                if state not in VALID_STATES or (state == self._confirmed and same_agent):
                     if item and item.get("diagnostic"):
                         result = self._event_results.get(item["event_id"])
                         if result:
@@ -615,6 +671,9 @@ class AgentLifecycleManager:
                     self._condition.notify_all()
                     continue
                 self._pending = state
+                self._pending_agent = agent
+                if self._mode == "MANUAL":
+                    self._mode_sync_pending = False
                 self._integration_state = "SENDING"
                 version = self._version
                 result_record = self._event_results.get(dispatch_event_id) if dispatch_event_id else None
@@ -623,7 +682,8 @@ class AgentLifecycleManager:
                 timeout = self._get_timeout()
 
             try:
-                result = self._send_state(state, timeout)
+                result = (self._send_agent_state(state, agent, timeout)
+                          if self._send_agent_state else self._send_state(state, timeout))
                 confirmed = result.get("state") == state and result.get("ok") is True
                 error = "" if confirmed else "USB state command returned no matching confirmation"
             except Exception as exc:
@@ -632,6 +692,7 @@ class AgentLifecycleManager:
 
             with self._condition:
                 self._pending = None
+                self._pending_agent = None
                 self._attempted_version = max(self._attempted_version, version)
                 self._last_result = f"CONFIRMED {state}" if confirmed else f"FAILED {state}"
                 if result_record:
@@ -640,6 +701,9 @@ class AgentLifecycleManager:
                     result_record["complete"] = True
                 if confirmed:
                     self._confirmed = state
+                    if self._send_agent_state:
+                        returned_agent = result.get("agent")
+                        self._confirmed_agent = returned_agent if isinstance(returned_agent, str) else None
                     self._last_error = ""
                     self._blocked_after_failure = False
                 else:
