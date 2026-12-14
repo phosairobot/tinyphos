@@ -32,6 +32,13 @@ class CodexAdapterTests(unittest.TestCase):
         with patch("urllib.request.urlopen", side_effect=OSError("offline")):
             self.assertFalse(forward({"source": "codex"}))
 
+    def test_turn_scoped_native_event_ids_distinguish_consecutive_prompts(self):
+        events = [sanitized_event({"hook_event_name": "UserPromptSubmit", "session_id": "same-session",
+                                   "turn_id": turn, "prompt": "private prompt"})
+                  for turn in ("turn-1", "turn-2", "turn-3")]
+        self.assertEqual(len({event["event_id"] for event in events}), 3)
+        self.assertTrue(all("prompt" not in event for event in events))
+
 
 class CodexInstallerTests(unittest.TestCase):
     def test_project_install_creates_and_verifies_config_in_empty_selected_folder(self):
@@ -99,6 +106,108 @@ class CodexInstallerTests(unittest.TestCase):
 
 
 class MultiModeTests(unittest.TestCase):
+    @staticmethod
+    def native_event(name, turn_id="turn-1", tool_id=None, session_id="same-session"):
+        payload = {"hook_event_name": name, "session_id": session_id}
+        if turn_id is not None:
+            payload["turn_id"] = turn_id
+        if tool_id:
+            payload.update(tool_name="Bash", tool_use_id=tool_id,
+                           tool_input={"command": "private command"})
+        return normalize_codex_event(sanitized_event(payload))
+
+    def test_three_consecutive_codex_turns_clear_stale_tool_work_on_stop(self):
+        logs = []
+        manager = AgentLifecycleManager(lambda state, timeout: {"ok": True, "state": state},
+                                        lambda: False, lambda: 1,
+                                        log_event=lambda category, message: logs.append((category, message)))
+        try:
+            manager.configure("CODEX")
+            for index in range(1, 4):
+                turn = f"turn-{index}"
+                manager.ingest(self.native_event("UserPromptSubmit", turn))
+                self.assertEqual(manager.status()["desired_state"], "THINKING")
+                manager.ingest(self.native_event("PreToolUse", turn, f"tool-{index}-a"))
+                manager.ingest(self.native_event("PreToolUse", turn, f"tool-{index}-b"))
+                self.assertEqual(manager.status()["desired_state"], "WORKING")
+                manager.ingest(normalize_codex_event(sanitized_event({
+                    "hook_event_name": "PostToolUse", "session_id": "same-session",
+                    "turn_id": turn, "tool_name": "Bash", "tool_use_id": f"tool-{index}-a",
+                    "tool_output": "private output"})))
+                self.assertEqual(manager.status()["desired_state"], "WORKING")
+                manager.ingest(normalize_codex_event(sanitized_event({
+                    "hook_event_name": "PostToolUse", "session_id": "same-session",
+                    "turn_id": turn, "tool_name": "Bash", "tool_use_id": f"tool-{index}-b",
+                    "tool_output": "private output"})))
+                self.assertEqual(manager.status()["desired_state"], "THINKING")
+                # This started call has no matching PostToolUse. Stop must
+                # discard it because Codex tool lifecycle is turn scoped.
+                manager.ingest(self.native_event("PreToolUse", turn, f"tool-{index}-unmatched"))
+                # Stop can be the last event even if a tool did not produce
+                # a matching PostToolUse hook (for example after failure).
+                manager.ingest(self.native_event("Stop", turn))
+                self.assertEqual(manager.status()["desired_state"], "DONE")
+                self.assertFalse(next(session.tools for key, session in manager._sessions.items()
+                                      if key[0] == "codex"))
+            self.assertTrue(any("source=codex event=UserPromptSubmit" in msg and
+                                "previous=IDLE new=THINKING" in msg for _, msg in logs))
+        finally:
+            manager.close()
+
+    def test_prompt_immediately_after_stop_or_after_idle_starts_thinking(self):
+        manager = AgentLifecycleManager(lambda state, timeout: {"ok": True, "state": state},
+                                        lambda: False, lambda: 1)
+        try:
+            manager.configure("CODEX")
+            manager.ingest(self.native_event("UserPromptSubmit", "turn-1"))
+            manager.ingest(self.native_event("Stop", "turn-1"))
+            manager.ingest(self.native_event("UserPromptSubmit", "turn-2"))
+            self.assertEqual(manager.status()["desired_state"], "THINKING")
+            manager.ingest(self.native_event("Stop", "turn-2"))
+            manager._overlay["expires"] = 0
+            manager.ingest(self.native_event("UserPromptSubmit", "turn-3"))
+            self.assertEqual(manager.status()["desired_state"], "THINKING")
+        finally:
+            manager.close()
+
+    def test_interrupt_and_waiting_user_clear_on_next_turn(self):
+        manager = AgentLifecycleManager(lambda state, timeout: {"ok": True, "state": state},
+                                        lambda: False, lambda: 1)
+        try:
+            manager.configure("CODEX")
+            manager.ingest(self.native_event("UserPromptSubmit", "turn-1"))
+            manager.ingest(self.native_event("PreToolUse", "turn-1", "tool-1"))
+            manager.ingest(self.native_event("Interrupt", "turn-1"))
+            self.assertEqual(manager.status()["desired_state"], "IDLE")
+            manager.ingest(self.native_event("UserPromptSubmit", "turn-2"))
+            manager.ingest(self.native_event("PermissionRequest", "turn-2", "approval"))
+            self.assertEqual(manager.status()["desired_state"], "WAITING_USER")
+            manager.ingest(self.native_event("UserPromptSubmit", "turn-3"))
+            self.assertEqual(manager.status()["desired_state"], "THINKING")
+        finally:
+            manager.close()
+
+    def test_codex_session_end_is_separate_and_does_not_end_claude_session(self):
+        from integrations.claude_code.event_mapper import normalize_claude_event
+        manager = AgentLifecycleManager(lambda state, timeout: {"ok": True, "state": state},
+                                        lambda: False, lambda: 1)
+        try:
+            manager.configure("AUTO")
+            manager.ingest(self.native_event("SessionStart", None))
+            manager.ingest(normalize_claude_event({"source": "claude-code", "session_id": "claude-session",
+                "event": "SessionStart", "event_id": "claude-start"}))
+            manager.ingest(normalize_claude_event({"source": "claude-code", "session_id": "claude-session",
+                "event": "PreToolUse", "event_id": "claude-tool", "tool_name": "Bash",
+                "tool_use_id": "claude-tool-1"}))
+            manager.ingest(self.native_event("Stop", "turn-1"))
+            manager._overlay["expires"] = 0
+            self.assertEqual(manager.status()["desired_state"], "WORKING")
+            manager.ingest(self.native_event("SessionEnd", None))
+            self.assertEqual(manager.status()["active_sessions"], 1)
+            self.assertEqual(manager.status()["desired_state"], "WORKING")
+        finally:
+            manager.close()
+
     def test_four_modes_and_old_preference_migration(self):
         with tempfile.TemporaryDirectory() as tmp:
             pref = Path(tmp) / "host.json"

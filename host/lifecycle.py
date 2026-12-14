@@ -87,10 +87,12 @@ class AgentLifecycleManager:
     delivery; HTTP ingress only mutates in-memory state and never waits on USB.
     """
 
-    def __init__(self, send_state, is_connected, get_timeout, mode_config_path=None):
+    def __init__(self, send_state, is_connected, get_timeout, mode_config_path=None,
+                 log_event=None):
         self._send_state = send_state
         self._is_connected = is_connected
         self._get_timeout = get_timeout
+        self._log_event = log_event
         self._condition = threading.Condition()
         self._sessions: dict[tuple[str, str], Session] = {}
         self._seen_ids: set[str] = set()
@@ -104,6 +106,7 @@ class AgentLifecycleManager:
         self._pending = None
         self._last_event = None
         self._event_results = {}
+        self._event_context = {}
         self._event_result_order = deque(maxlen=64)
         self._desired_event_id = None
         self._last_result = "NONE"
@@ -152,6 +155,8 @@ class AgentLifecycleManager:
         now = time.monotonic()
         with self._condition:
             if event.event_id in self._seen_ids:
+                self._log_lifecycle(event, self._desired, self._desired,
+                                    "ignored: duplicate event ID")
                 return self._result(event.event_id) or {
                     "event_received": event.original_event, "desired_state": self._desired,
                     "command_sent": None, "ack_received": False,
@@ -168,11 +173,17 @@ class AgentLifecycleManager:
                       "command_sent": None, "ack_received": False,
                       "ignored_reason": None, "complete": False}
             self._store_result(event.event_id, record)
+            self._event_context[event.event_id] = (event.source, event.original_event,
+                                                   event.session_id)
+            while len(self._event_context) > self._event_result_order.maxlen:
+                self._event_context.pop(next(iter(self._event_context)))
             if not self._source_enabled(event.source):
                 record["ignored_reason"] = ("This source is disabled"
                                              f" (mode={self._mode})")
                 record["desired_state"] = self._desired
                 record["complete"] = True
+                self._log_lifecycle(event, self._desired, self._desired,
+                                    "ignored: source disabled")
                 self._condition.notify_all()
                 return dict(record)
 
@@ -184,6 +195,7 @@ class AgentLifecycleManager:
                 state = ("WAITING_USER" if probe.waiting_user else
                          "WORKING" if probe.has_work() else probe.base_state)
                 record["desired_state"] = state
+                self._log_lifecycle(event, "OFFLINE", state, "diagnostic event")
                 if not self._is_connected():
                     record["ignored_reason"] = "Wio is not connected"
                     record["complete"] = True
@@ -203,6 +215,7 @@ class AgentLifecycleManager:
                 session = Session(event.source, event.session_id)
                 self._sessions[key] = session
             old_desired = self._effective_state(now)
+            previous_state = self._session_state(session)
             session.last_event = event.original_event
             session.last_seen = now
             generated_state = self._apply_event(session, event, now)
@@ -235,6 +248,8 @@ class AgentLifecycleManager:
             elif not self._is_connected():
                 record["ignored_reason"] = "Wio is not connected; desired state will sync after connection"
                 record["complete"] = True
+            self._log_lifecycle(event, previous_state, self._desired,
+                                record["ignored_reason"] or "accepted")
             self._integration_state = self._active_integration_state()
             self._condition.notify_all()
             return dict(record)
@@ -244,6 +259,7 @@ class AgentLifecycleManager:
             if len(self._event_result_order) == self._event_result_order.maxlen:
                 expired = self._event_result_order.popleft()
                 self._event_results.pop(expired, None)
+                self._event_context.pop(expired, None)
             self._event_result_order.append(event_id)
         self._event_results[event_id] = value
 
@@ -272,6 +288,26 @@ class AgentLifecycleManager:
                 self._condition.wait(remaining)
 
     @staticmethod
+    def _session_state(session):
+        if not session.active:
+            return "OFFLINE"
+        if session.waiting_user:
+            return "WAITING_USER"
+        if session.has_work():
+            return "WORKING"
+        return session.base_state
+
+    def _log_lifecycle(self, event, previous, new, reason):
+        if not self._log_event:
+            return
+        try:
+            self._log_event("LIFECYCLE",
+                f"source={event.source} event={event.original_event} "
+                f"session={event.session_id} previous={previous} new={new} reason={reason}")
+        except Exception:
+            pass
+
+    @staticmethod
     def _apply_event(session: Session, event: LifecycleEvent, now: float):
         kind = event.kind
         if kind == "session_started":
@@ -284,6 +320,11 @@ class AgentLifecycleManager:
         elif kind == "turn_started":
             session.active = True
             session.waiting_user = False
+            if event.source == "codex":
+                # Codex tool hooks are turn scoped. Stop is the definitive end
+                # of that turn, so discard any unmatched tool starts before
+                # beginning a new Codex turn.
+                session.tools.clear()
             session.base_state = "THINKING"
         elif kind == "tool_started":
             session.active = True
@@ -332,6 +373,8 @@ class AgentLifecycleManager:
         elif kind == "turn_finished":
             session.active = True
             session.waiting_user = False
+            if event.source == "codex":
+                session.tools.clear()
             session.base_state = "WORKING" if session.has_work() else "IDLE"
             return "DONE"
         elif kind == "turn_failed":
@@ -556,6 +599,7 @@ class AgentLifecycleManager:
                         self._condition.wait(timeout=0.25)
                         continue
                 dispatch_event_id = item["event_id"] if item else self._desired_event_id
+                dispatch_context = self._event_context.get(dispatch_event_id)
                 if state not in VALID_STATES or state == self._confirmed:
                     if item and item.get("diagnostic"):
                         result = self._event_results.get(item["event_id"])
@@ -606,6 +650,14 @@ class AgentLifecycleManager:
                     # sync is the only trigger for another attempt.
                     self._queue_drops += len(self._urgent)
                     self._urgent.clear()
+                if self._log_event:
+                    source, event_name, session_id = dispatch_context or ("unknown", "sync", "unknown")
+                    try:
+                        self._log_event("LIFECYCLE USB",
+                            f"source={source} event={event_name} session={session_id} "
+                            f"state={state} result={'ACK' if confirmed else 'FAILED'}")
+                    except Exception:
+                        pass
                 self._integration_state = self._active_integration_state()
                 self._condition.notify_all()
 

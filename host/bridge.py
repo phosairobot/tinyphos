@@ -366,6 +366,7 @@ lifecycle = AgentLifecycleManager(
     is_connected=bridge.is_connected,
     get_timeout=bridge.get_timeout,
     mode_config_path=default_mode_config_path(),
+    log_event=bridge.log,
 )
 bridge.lifecycle = lifecycle
 
