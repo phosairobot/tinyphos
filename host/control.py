@@ -23,6 +23,7 @@ CONTROL_LOCK = HOST_DIR / ".control.lock"
 LOG_FILE = HOST_DIR / "bridge.log"
 VENV = HOST_DIR / ".venv"
 CORE = ROOT / ".pio-core"
+HOST_VERSION = "0.10.1-handshake-diagnostics"
 
 
 def python_in_venv():
@@ -85,6 +86,19 @@ def bridge_health(timeout=0.25):
 def health_identifies_bridge(payload, pid):
     return (isinstance(payload, dict) and payload.get("ok") is True
             and payload.get("service") == "tinyPhos" and payload.get("pid") == pid)
+
+
+def health_matches_current_bridge(payload):
+    if (not isinstance(payload, dict) or payload.get("ok") is not True
+            or payload.get("service") != "tinyPhos" or not isinstance(payload.get("pid"), int)):
+        return False
+    try:
+        reported_path = Path(payload.get("bridge_path", "")).resolve()
+    except (OSError, TypeError, ValueError):
+        return False
+    return (payload.get("host_version") == HOST_VERSION
+            and reported_path == (HOST_DIR / "bridge.py").resolve()
+            and payload.get("diagnostic_schema") == 1)
 
 
 def recorded_pid():
@@ -165,14 +179,13 @@ def owned_bridge_pid():
 
 def http_ready(timeout=0.25):
     payload=bridge_health(timeout)
-    return isinstance(payload,dict) and payload.get("ok") is True and payload.get("service")=="tinyPhos"
+    return health_matches_current_bridge(payload)
 
 
 def wait_for_http(timeout_seconds=6.0):
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
-        pid=recorded_pid()
-        if pid is not None and health_identifies_bridge(bridge_health(),pid):
+        if health_matches_current_bridge(bridge_health()):
             return True
         time.sleep(0.1)
     return False
@@ -199,13 +212,18 @@ def _start_bridge_locked(open_browser=True):
                 print("Saved bridge PID cannot be checked safely; process left untouched.")
                 return 1
             if owned_bridge_pid() == pid:
-                if not wait_for_http(1.0):
-                    print(f"tinyPhos bridge process {pid} exists but HTTP health is unavailable.")
+                health = bridge_health()
+                if health_matches_current_bridge(health):
+                    if not wait_for_http(1.0):
+                        print(f"tinyPhos bridge process {pid} exists but HTTP health is unavailable.")
+                        return 1
+                    print(f"Control Center ready (PID {pid}).")
+                    if open_browser:
+                        webbrowser.open("http://127.0.0.1:8765")
+                    return 0
+                print(f"Restarting outdated tinyPhos bridge process {pid} (runtime or diagnostics schema mismatch).")
+                if not _stop_bridge_locked():
                     return 1
-                print(f"Control Center ready (PID {pid}).")
-                if open_browser:
-                    webbrowser.open("http://127.0.0.1:8765")
-                return 0
             PID_FILE.unlink(missing_ok=True)
         except (ValueError, ProcessLookupError, OSError): PID_FILE.unlink(missing_ok=True)
     env = os.environ.copy(); env["TINYPHOS_OPEN_BROWSER"] = "0"

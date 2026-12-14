@@ -30,7 +30,7 @@ MAX_BODY = 4096
 DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.10.0-multi-agent"
+HOST_VERSION = "0.10.1-handshake-diagnostics"
 
 
 class RequestCancelled(Exception):
@@ -45,6 +45,12 @@ class DeviceBridge:
         self.state = "DISCONNECTED"
         self.firmware = ""
         self.agent_identity_supported = False
+        self.hello_command_json = None
+        self.hello_ack_json = None
+        self.hello_capabilities_received = None
+        self.hello_capabilities_recognized = []
+        self.identity_legacy_reason = "No hello ACK received in this connection"
+        self.last_set_state_command_json = None
         self.confirmed_agent = None
         self.ack_latency_ms = None
         self.timeout_seconds = DEFAULT_TIMEOUT
@@ -75,6 +81,13 @@ class DeviceBridge:
                 "port": self.port or None, "serial_open": bool(self.ser and self.ser.is_open),
                 "firmware": self.firmware or None, "ack_latency_ms": self.ack_latency_ms,
                 "agent_identity_supported": self.agent_identity_supported,
+                "host_bridge_path": str(Path(__file__).resolve()),
+                "hello_command_json": self.hello_command_json,
+                "hello_ack_json": self.hello_ack_json,
+                "hello_capabilities_received": self.hello_capabilities_received,
+                "hello_capabilities_recognized": list(self.hello_capabilities_recognized),
+                "identity_legacy_reason": self.identity_legacy_reason,
+                "last_set_state_command_json": self.last_set_state_command_json,
                 "timeout_seconds": self.timeout_seconds, "last_error": self.last_error,
                 "last_confirmed_state": self.last_confirmed_state,
                 "pending_state": self.pending_state,
@@ -141,6 +154,12 @@ class DeviceBridge:
             self.state = "HANDSHAKING"
             self.firmware = ""
             self.agent_identity_supported = False
+            self.hello_command_json = None
+            self.hello_ack_json = None
+            self.hello_capabilities_received = None
+            self.hello_capabilities_recognized = []
+            self.identity_legacy_reason = "Waiting for hello ACK"
+            self.last_set_state_command_json = None
             self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
@@ -164,6 +183,12 @@ class DeviceBridge:
             self.state = "HANDSHAKING"
             self.firmware = ""
             self.agent_identity_supported = False
+            self.hello_command_json = None
+            self.hello_ack_json = None
+            self.hello_capabilities_received = None
+            self.hello_capabilities_recognized = []
+            self.identity_legacy_reason = "Waiting for hello ACK"
+            self.last_set_state_command_json = None
             self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
@@ -262,10 +287,19 @@ class DeviceBridge:
                     if requested_agent is not None:
                         message["agent"] = requested_agent
                 wire = (json.dumps(message, separators=(",", ":")) + "\n").encode("ascii")
+                raw_command_json = wire[:-1].decode("ascii")
                 started = time.monotonic()
                 written = ser.write(wire)
                 if written != len(wire):
                     raise RuntimeError(f"Partial USB write: {written}/{len(wire)} bytes")
+                if kind == "hello":
+                    self.hello_command_json = raw_command_json
+                    self.hello_ack_json = None
+                    self.hello_capabilities_received = None
+                    self.hello_capabilities_recognized = []
+                    self.identity_legacy_reason = "Hello sent; waiting for matching ACK"
+                else:
+                    self.last_set_state_command_json = raw_command_json
             self.log("HELLO TX" if kind == "hello" else "STATE TX", msg_id if kind == "hello" else f"id={msg_id} state={requested_state}")
             deadline = started + timeout
             rx = bytearray()
@@ -303,6 +337,19 @@ class DeviceBridge:
                             capabilities = response.get("capabilities", [])
                             self.agent_identity_supported = (isinstance(capabilities, list) and
                                                              "agent_identity" in capabilities)
+                            self.hello_ack_json = raw.rstrip(b"\r").decode("utf-8", errors="replace")
+                            self.hello_capabilities_received = response.get("capabilities")
+                            self.hello_capabilities_recognized = ([capability for capability in capabilities
+                                                                   if capability == "agent_identity"]
+                                                                  if isinstance(capabilities, list) else [])
+                            if self.agent_identity_supported:
+                                self.identity_legacy_reason = "Capability 'agent_identity' recognized in hello ACK"
+                            elif "capabilities" not in response:
+                                self.identity_legacy_reason = "Hello ACK has no 'capabilities' field"
+                            elif not isinstance(capabilities, list):
+                                self.identity_legacy_reason = "Hello ACK 'capabilities' field is not a JSON array"
+                            else:
+                                self.identity_legacy_reason = "Hello ACK capabilities do not contain exact value 'agent_identity'"
                             self.state = "CONNECTED"
                         else:
                             ack_agent = response.get("agent")
@@ -328,6 +375,7 @@ class DeviceBridge:
                     if kind == "hello":
                         self.state = "TIMEOUT"
                         self.last_error = f"No matching hello ACK within {timeout}s"
+                        self.identity_legacy_reason = self.last_error
                     else:
                         self.last_command_result = f"TIMEOUT set_state {requested_state} after {timeout}s"
                     self.request_pending = False
@@ -342,6 +390,7 @@ class DeviceBridge:
                     self.last_error = str(exc)
                     if kind == "hello":
                         self.state = "ERROR"
+                        self.identity_legacy_reason = f"Handshake failed: {exc}"
                     else:
                         self.last_command_result = f"ERROR {exc}"
                     self.request_pending = False
@@ -440,7 +489,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._guard(): return
         if self.path == "/health":
-            self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid()})
+            self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid(),
+                             "host_version": HOST_VERSION,
+                             "bridge_path": str(Path(__file__).resolve()),
+                             "diagnostic_schema": 1})
         elif self.path == "/api/v1/session": self._json(200, {"token": bridge.token})
         elif self.path == "/api/v1/devices": self._json(200, {"devices": bridge.ports()})
         elif self.path == "/api/v1/status": self._json(200, bridge.status())

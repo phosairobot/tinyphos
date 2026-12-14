@@ -15,13 +15,14 @@ class FakeSerial:
     instances = []
 
     def __init__(self, respond=True, ack_delay=0.0, wrong_id=False, wrong_state=False,
-                 agent_capable=False):
+                 agent_capable=False, firmware=None):
         self.is_open = True
         self.respond = respond
         self.ack_delay = ack_delay
         self.wrong_id = wrong_id
         self.wrong_state = wrong_state
         self.agent_capable = agent_capable
+        self.firmware = firmware or ("0.9.0-agent-display" if agent_capable else "0.5.0-lifecycle")
         self.rx = queue.Queue()
         self.writes = []
         FakeSerial.instances.append(self)
@@ -33,7 +34,7 @@ class FakeSerial:
         request = json.loads(data)
         if self.respond:
             reply = {"v": 1, "id": "wrong-id" if self.wrong_id else request["id"],
-                     "type": "ack", "device": "tinyPhos", "firmware": "0.5.0-lifecycle"}
+                     "type": "ack", "device": "tinyPhos", "firmware": self.firmware}
             if request["type"] == "hello" and self.agent_capable:
                 reply["capabilities"] = ["agent_identity"]
             if request["type"] == "set_state":
@@ -71,7 +72,8 @@ class BridgeTests(unittest.TestCase):
         self.ports_patch.start(); self.serial_patch.start(); self.settle_patch.start()
 
     def make_device(self, **kwargs):
-        self.device = FakeSerial(agent_capable=getattr(self, "agent_capable", False))
+        self.device = FakeSerial(agent_capable=getattr(self, "agent_capable", False),
+                                 firmware=getattr(self, "fake_firmware", None))
         return self.device
 
     def tearDown(self):
@@ -121,13 +123,52 @@ class BridgeTests(unittest.TestCase):
         self.agent_capable = True
         self.connect()
         self.assertTrue(self.bridge.status()["agent_identity_supported"])
-        result = self.bridge.set_state("THINKING", 1, agent="CODEX")
-        command = json.loads(self.device.writes[-1])
-        self.assertEqual(command, {"v": 1, "id": command["id"], "type": "set_state",
-                                   "state": "THINKING", "agent": "CODEX"})
-        self.assertEqual(result["agent"], "CODEX")
+        for identity in ("CODEX", "CLAUDE_CODE"):
+            result = self.bridge.set_state("THINKING", 1, agent=identity)
+            command = json.loads(self.device.writes[-1])
+            self.assertEqual(command, {"v": 1, "id": command["id"], "type": "set_state",
+                                       "state": "THINKING", "agent": identity})
+            self.assertEqual(result["agent"], identity)
         with self.assertRaisesRegex(ValueError, "agent must be"):
             self.bridge.set_state("THINKING", 1, agent="MCP")
+
+    def test_legacy_and_agent_display_firmware_capabilities_end_to_end(self):
+        self.fake_firmware = "0.8.1"
+        self.connect()
+        self.assertEqual(self.bridge.firmware, "0.8.1")
+        self.assertFalse(self.bridge.status()["agent_identity_supported"])
+        legacy_status = self.bridge.status()
+        self.assertIn('"type":"hello"', legacy_status["hello_command_json"])
+        self.assertIn('"firmware":"0.8.1"', legacy_status["hello_ack_json"])
+        self.assertEqual(legacy_status["identity_legacy_reason"], "Hello ACK has no 'capabilities' field")
+        self.assertTrue(legacy_status["host_bridge_path"].endswith("host/bridge.py"))
+        legacy_result = self.bridge.set_state("IDLE", 1, agent="CODEX")
+        self.assertIsNone(legacy_result["agent"])
+        legacy_status = self.bridge.status()
+        self.assertEqual(json.loads(legacy_status["last_set_state_command_json"])["agent"], "CODEX")
+        self.bridge.disconnect()
+
+        self.fake_firmware = "0.9.0-agent-display"
+        self.agent_capable = True
+        self.connect()
+        self.assertEqual(self.bridge.firmware, "0.9.0-agent-display")
+        self.assertTrue(self.bridge.status()["agent_identity_supported"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_received"], ["agent_identity"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"], ["agent_identity"])
+        codex = self.bridge.set_state("THINKING", 1, agent="CODEX")
+        claude = self.bridge.set_state("THINKING", 1, agent="CLAUDE_CODE")
+        self.assertEqual(codex["agent"], "CODEX")
+        self.assertEqual(claude["agent"], "CLAUDE_CODE")
+
+    def test_reconnect_clears_previous_firmware_capabilities(self):
+        self.agent_capable = True
+        self.connect()
+        self.assertTrue(self.bridge.status()["agent_identity_supported"])
+        self.bridge.disconnect()
+        self.agent_capable = False
+        self.fake_firmware = "0.8.1"
+        self.connect()
+        self.assertFalse(self.bridge.status()["agent_identity_supported"])
 
     def test_invalid_state_is_rejected_without_serial_write(self):
         self.connect()

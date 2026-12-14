@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from host.control import (
-    HOST_DIR, bridge_health, ensure_venv, health_identifies_bridge, start_bridge, stop_bridge,
+    HOST_DIR, HOST_VERSION, bridge_health, ensure_venv, health_identifies_bridge,
+    health_matches_current_bridge, start_bridge, stop_bridge,
 )
 from host.integrations.claude_code import install_hooks
 from host.serial_ports import choose_port
@@ -179,6 +180,35 @@ class BridgeProcessOwnershipTests(unittest.TestCase):
         self.assertFalse(health_identifies_bridge({"ok": True, "service": "other", "pid": 42}, 42))
         self.assertFalse(health_identifies_bridge({"ok": True, "service": "tinyPhos", "pid": 43}, 42))
 
+    def test_runtime_health_rejects_stale_bridge_and_requires_path_and_schema(self):
+        current = {"ok": True, "service": "tinyPhos", "pid": 42,
+                   "host_version": HOST_VERSION, "bridge_path": str(HOST_DIR / "bridge.py"),
+                   "diagnostic_schema": 1}
+        self.assertTrue(health_matches_current_bridge(current))
+        stale = dict(current, host_version="0.10.0-multi-agent", diagnostic_schema=None)
+        self.assertFalse(health_matches_current_bridge(stale))
+
+    def test_start_replaces_owned_outdated_bridge_before_dashboard(self):
+        with tempfile.TemporaryDirectory() as temp:
+            pid_file = Path(temp) / ".bridge.pid"
+            pid_file.write_text("4210", encoding="utf-8")
+            stale = {"ok": True, "service": "tinyPhos", "pid": 4210,
+                     "host_version": "0.10.0-multi-agent"}
+            new_proc = SimpleNamespace(pid=4213)
+            with patch("host.control.PID_FILE", pid_file):
+                with patch("host.control.CONTROL_LOCK", Path(temp) / "control.lock"):
+                    with patch("host.control.ensure_venv", return_value=Path("/venv/bin/python")):
+                        with patch("host.control.bridge_health", return_value=stale):
+                            with patch("host.control.owned_bridge_pid", return_value=4210):
+                                with patch("host.control.process_exists", side_effect=[True, False]):
+                                    with patch("host.control.os.kill") as kill:
+                                        with patch("host.control.subprocess.Popen", return_value=new_proc) as popen:
+                                            with patch("host.control.wait_for_http", return_value=True):
+                                                with patch("host.control.webbrowser.open"):
+                                                    self.assertEqual(start_bridge(open_browser=False), 0)
+            kill.assert_called_once()
+            popen.assert_called_once()
+
     def test_start_reuses_owned_instance_and_does_not_spawn_duplicate(self):
         with tempfile.TemporaryDirectory() as temp:
             pid_file = Path(temp) / ".bridge.pid"
@@ -188,10 +218,16 @@ class BridgeProcessOwnershipTests(unittest.TestCase):
                     with patch("host.control.ensure_venv", return_value=Path("/venv/bin/python")):
                         with patch("host.control.os.kill"):
                             with patch("host.control.owned_bridge_pid", return_value=4210):
-                                with patch("host.control.wait_for_http", return_value=True):
-                                    with patch("host.control.subprocess.Popen") as popen:
-                                        with patch("host.control.webbrowser.open") as browser:
-                                            self.assertEqual(start_bridge(open_browser=True), 0)
+                                with patch("host.control.bridge_health", return_value={
+                                    "ok": True, "service": "tinyPhos", "pid": 4210,
+                                    "host_version": HOST_VERSION,
+                                    "bridge_path": str(HOST_DIR / "bridge.py"),
+                                    "diagnostic_schema": 1,
+                                }):
+                                    with patch("host.control.wait_for_http", return_value=True):
+                                        with patch("host.control.subprocess.Popen") as popen:
+                                            with patch("host.control.webbrowser.open") as browser:
+                                                self.assertEqual(start_bridge(open_browser=True), 0)
             popen.assert_not_called()
             browser.assert_called_once_with("http://127.0.0.1:8765")
 

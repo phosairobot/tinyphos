@@ -1,6 +1,7 @@
 #include "mocks/Arduino.h"
 #include "../src/transport/SerialTransport.h"
 #include "../src/agent/AgentStateMachine.h"
+#include "../include/AppConfig.h"
 #include <cassert>
 #include <cstring>
 #include <iostream>
@@ -22,8 +23,9 @@ int main() {
   transport.begin();
   Serial.feed("{\"v\":1,\"id\":\"h1\",\"type\":\"hello\"}\n");
   transport.update(1);
-  assert(Serial.output.find("\"type\":\"ack\"")!=std::string::npos);
-  assert(Serial.output.find("agent_identity")!=std::string::npos);
+  const std::string expectedHelloAck=std::string("{\"v\":1,\"id\":\"h1\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"")+
+    AppConfig::FirmwareVersion+"\",\"capabilities\":[\"agent_identity\"]}\n";
+  assert(Serial.output==expectedHelloAck); // Full production parse -> queueAck -> TX queue -> USB flush path.
   Serial.clearOutput();
 
   const char* command="{\"v\":1,\"id\":\"s1\",\"type\":\"set_state\",\"state\":\"THINKING\"}\n";
