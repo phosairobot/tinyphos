@@ -23,6 +23,8 @@ The project ZIP is a source distribution and excludes `.pio`, `.pio-core`, compi
 
 ## tinyPhos copyright ownership
 
+The nine state SVGs, renderer preview sheet and display vignette in the banner are generated from the repository's original `EyeRenderer` and `AgentDisplay` code using the lightweight TFT test mock. No external image, icon or font files are bundled in these assets.
+
 No project-level copyright notice or source history identifying a legal copyright holder was present in the inspected checkout. No person's or organization's name has therefore been invented for tinyPhos. The project owner should confirm that they hold or have permission to license all original tinyPhos contributions under GPL-3.0-only before publishing a release. This notice does not claim ownership of the tinyPhos name or branding.
 
 ## Upstream references

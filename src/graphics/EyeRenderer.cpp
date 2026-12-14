@@ -149,7 +149,7 @@ void EyeRenderer::compositeEye(uint8_t index,int16_t cx,int16_t cy,float blinkSc
   compositeBounds_[index]=unite(renderedBounds_[index],current);
   if (spriteReady_) {
     const int16_t originX=cx-EyeTileWidth/2;
-    const int16_t originY=cy-EyeTileHeight/2;
+    const int16_t originY=EyeTileTop;
     const int16_t localCx=EyeTileWidth/2,localCy=EyeTileHeight/2;
       eyeSprite_->fillSprite(Black);
     drawEyeBase(*eyeSprite_,localCx,localCy,blinkScale);

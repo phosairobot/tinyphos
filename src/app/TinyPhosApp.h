@@ -2,6 +2,7 @@
 #include <TFT_eSPI.h>
 #include <Wire.h>
 #include "../graphics/EyeRenderer.h"
+#include "../graphics/AgentDisplay.h"
 #include "../sensors/MotionController.h"
 #include "../input/ButtonController.h"
 #include "../transport/SerialTransport.h"
@@ -33,6 +34,7 @@ class TinyPhosApp {
  private:
   TFT_eSPI display_;
   EyeRenderer eyes_;
+  AgentDisplay agentDisplay_;
   MotionController motion_;
   ButtonController buttons_;
   SerialTransport transport_;
@@ -65,6 +67,6 @@ class TinyPhosApp {
   void drawStatus(uint32_t now);
   const char* modeName() const;
   const char* imuCodeName() const;
-  static bool handleRemoteState(AgentState state,void* context);
-  bool applyAgentState(AgentState state);
+  static bool handleRemoteState(AgentState state,AgentIdentity agent,void* context);
+  bool applyAgentState(AgentState state,AgentIdentity agent);
 };

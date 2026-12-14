@@ -21,10 +21,12 @@ Host sends:
 Wio replies:
 
 ```json
-{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.6.1-audio-fix"}
+{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.9.0-agent-display","capabilities":["agent_identity"]}
 ```
 
-The host sends one `hello` per Connect action and waits for the matching ACK; the dashboard's Hello button starts one manual retry. Firmware retains heartbeat and status support for protocol compatibility, but this host does not send those commands. A partial hello or absent host never blocks the application loop. USB state is not rendered on the NORMAL screen.
+Older firmware omits `capabilities`; hosts continue to use state-only commands. New hosts accept those legacy handshakes and report that display identity is unavailable while state control remains supported.
+
+The host sends one `hello` per Connect action and waits for the matching ACK; the dashboard's Hello button starts one manual retry. Firmware retains heartbeat and status support for protocol compatibility, but this host does not send those commands. A partial hello or absent host never blocks the application loop. The NORMAL screen shows only the selected agent and the lifecycle icon alongside the eyes.
 
 ```json
 {"v":1,"id":"hb-1","type":"heartbeat"}
@@ -48,8 +50,16 @@ The host sends semantic agent state names. The firmware owns the visual profile 
 {"v":1,"id":"s1","type":"set_state","state":"THINKING"}
 ```
 
+An optional `agent` field carries the display identity in the same request, so changing agent while retaining the same lifecycle state still updates the screen:
+
 ```json
-{"v":1,"id":"s1","type":"ack","state":"THINKING"}
+{"v":1,"id":"s2","type":"set_state","state":"THINKING","agent":"CODEX"}
+```
+
+Accepted values are `tinyPhos`, `CLAUDE_CODE`, `CODEX`, and `AUTO`. Firmware predating this extension ignores the unknown field and acknowledges the lifecycle state as before. New firmware accepts state-only commands from older hosts and uses `tinyPhos` as their identity.
+
+```json
+{"v":1,"id":"s2","type":"ack","state":"THINKING","agent":"CODEX"}
 ```
 
 Unknown or missing state names return `INVALID_STATE` and leave the current state unchanged:
@@ -62,7 +72,7 @@ The firmware deduplicates the most recent eight request IDs. A duplicate accepte
 
 ## Firmware command support
 
-Firmware commands include `hello`, `heartbeat`, `get_status`, and `set_state`. The host issues hello during Connect and state commands only on user input. A new hello starts a new dedupe session. Invalid JSON, unsupported protocol versions, missing handshake, unknown message types, RX overflow, partial-line timeout, and response queue overflow are handled without resetting the firmware.
+Firmware commands include `hello`, `heartbeat`, `get_status`, and `set_state`. The host issues hello during Connect. State commands follow manual input, lifecycle events, or a selected-agent change. A new hello starts a new dedupe session. Invalid JSON, unsupported protocol versions, missing handshake, unknown message types, RX overflow, partial-line timeout, and response queue overflow are handled without resetting the firmware.
 
 The protocol envelope reserves these future command types: `agent_event`, `notify`, and `buzz`. They receive `NOT_IMPLEMENTED_IN_M2_1`; they do not trigger lifecycle aggregation or sound. Response errors have the form:
 
@@ -70,7 +80,7 @@ The protocol envelope reserves these future command types: `agent_event`, `notif
 {"v":1,"id":"e1","type":"error","code":"NOT_IMPLEMENTED_IN_M2_1"}
 ```
 
-Error codes include `INVALID_JSON`, `RX_OVERFLOW`, `INCOMPLETE_LINE`, `VERSION_UNSUPPORTED`, `HANDSHAKE_REQUIRED`, `INVALID_STATE`, `STATE_HANDLER_UNAVAILABLE`, `UNKNOWN_TYPE`, and `NOT_IMPLEMENTED_IN_M2_1`. `ack` and `error` are device response types, not host commands.
+Error codes include `INVALID_JSON`, `RX_OVERFLOW`, `INCOMPLETE_LINE`, `VERSION_UNSUPPORTED`, `HANDSHAKE_REQUIRED`, `INVALID_STATE`, `INVALID_AGENT`, `STATE_HANDLER_UNAVAILABLE`, `UNKNOWN_TYPE`, and `NOT_IMPLEMENTED_IN_M2_1`. `ack` and `error` are device response types, not host commands.
 
 There is no network listener or token on the Wio. The development host Control Center binds HTTP only to `127.0.0.1`, requires its local per-process token for mutating API routes, and reports a state command successful only after its matching Wio ACK. See `docs/USB_SETUP.md` for host routes.
 
@@ -84,6 +94,6 @@ The host-only `POST /api/v1/events` endpoint accepts Claude-independent lifecycl
 
 Only `source`, `session_id`, `event`, `event_id`, `notification_type`, `tool_name`, `tool_use_id`, and `agent_id` are accepted. Prompt, tool input/output, command text, transcript, file content, and credentials are rejected. The adapter creates opaque session IDs and sends no original Claude payload to the host. An accepted event gets `204 No Content` immediately after host-side validation/recording; this is **not** a USB delivery ACK. The lifecycle worker later serializes semantic Wio `set_state` commands through the existing single-request USB bridge. Device-confirmed state is available in cached `GET /api/v1/status` under `lifecycle.confirmed_state`.
 
-`POST /api/v1/lifecycle/config` accepts `{ "mode": "MANUAL" | "CLAUDE_CODE", "enabled": boolean }`. `POST /api/v1/state` remains the manual test API and is rejected outside MANUAL mode. These routes remain local to loopback and token-protected. The adapter gets the host token from the local session endpoint, has a short HTTP timeout and exits 0 on all availability or payload failures. HTTP polling does not create serial traffic.
+`POST /api/v1/lifecycle/config` accepts `{ "mode": "MANUAL" | "CLAUDE_CODE" | "CODEX" | "AUTO" }`. In AUTO, the selected display identity follows the session responsible for the aggregated lifecycle state; it is `AUTO` when no session is active. `POST /api/v1/state` remains the manual test API and is rejected outside MANUAL mode. These routes remain local to loopback and token-protected. The adapters get the host token from the local session endpoint, have short HTTP timeouts and exit 0 on all availability or payload failures. HTTP polling does not create serial traffic.
 
 The lifecycle manager keeps session state in memory. It aggregates active sessions by `WAITING_USER > ERROR > WORKING > THINKING > IDLE > OFFLINE`. `DONE`, `SUCCESS`, `ERROR`, and `NOTIFICATION` are short-lived overlays; a session with no `SessionEnd` is not declared offline based on elapsed time. There is no heartbeat or automatic USB retry.

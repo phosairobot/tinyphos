@@ -8,17 +8,21 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import bridge
+from integrations.codex.hook_adapter import sanitized_event
 
 
 class FakeSerial:
     instances = []
 
-    def __init__(self, respond=True, ack_delay=0.0, wrong_id=False, wrong_state=False):
+    def __init__(self, respond=True, ack_delay=0.0, wrong_id=False, wrong_state=False,
+                 agent_capable=False, firmware=None):
         self.is_open = True
         self.respond = respond
         self.ack_delay = ack_delay
         self.wrong_id = wrong_id
         self.wrong_state = wrong_state
+        self.agent_capable = agent_capable
+        self.firmware = firmware or ("0.9.0-agent-display" if agent_capable else "0.5.0-lifecycle")
         self.rx = queue.Queue()
         self.writes = []
         FakeSerial.instances.append(self)
@@ -30,9 +34,13 @@ class FakeSerial:
         request = json.loads(data)
         if self.respond:
             reply = {"v": 1, "id": "wrong-id" if self.wrong_id else request["id"],
-                     "type": "ack", "device": "tinyPhos", "firmware": "0.5.0-lifecycle"}
+                     "type": "ack", "device": "tinyPhos", "firmware": self.firmware}
+            if request["type"] == "hello" and self.agent_capable:
+                reply["capabilities"] = ["agent_identity"]
             if request["type"] == "set_state":
                 reply["state"] = "IDLE" if self.wrong_state else request.get("state")
+                if self.agent_capable:
+                    reply["agent"] = request.get("agent")
             payload = (json.dumps(reply, separators=(",", ":")) + "\n").encode()
             if self.ack_delay:
                 timer = threading.Timer(self.ack_delay, self.rx.put, args=(payload,))
@@ -64,7 +72,8 @@ class BridgeTests(unittest.TestCase):
         self.ports_patch.start(); self.serial_patch.start(); self.settle_patch.start()
 
     def make_device(self, **kwargs):
-        self.device = FakeSerial()
+        self.device = FakeSerial(agent_capable=getattr(self, "agent_capable", False),
+                                 firmware=getattr(self, "fake_firmware", None))
         return self.device
 
     def tearDown(self):
@@ -106,7 +115,60 @@ class BridgeTests(unittest.TestCase):
         command = json.loads(self.device.writes[-1])
         self.assertEqual(command["type"], "set_state")
         self.assertEqual(command["state"], "THINKING")
+        self.assertEqual(command["agent"], "tinyPhos")
+        self.assertIsNone(result["agent"])  # Legacy firmware ignores the optional extension.
         self.assertTrue(self.device.writes[-1].endswith(b"\n"))
+
+    def test_agent_identity_extension_and_ack_are_atomic_with_state(self):
+        self.agent_capable = True
+        self.connect()
+        self.assertTrue(self.bridge.status()["agent_identity_supported"])
+        for identity in ("CODEX", "CLAUDE_CODE"):
+            result = self.bridge.set_state("THINKING", 1, agent=identity)
+            command = json.loads(self.device.writes[-1])
+            self.assertEqual(command, {"v": 1, "id": command["id"], "type": "set_state",
+                                       "state": "THINKING", "agent": identity})
+            self.assertEqual(result["agent"], identity)
+        with self.assertRaisesRegex(ValueError, "agent must be"):
+            self.bridge.set_state("THINKING", 1, agent="MCP")
+
+    def test_legacy_and_agent_display_firmware_capabilities_end_to_end(self):
+        self.fake_firmware = "0.8.1"
+        self.connect()
+        self.assertEqual(self.bridge.firmware, "0.8.1")
+        self.assertFalse(self.bridge.status()["agent_identity_supported"])
+        legacy_status = self.bridge.status()
+        self.assertIn('"type":"hello"', legacy_status["hello_command_json"])
+        self.assertIn('"firmware":"0.8.1"', legacy_status["hello_ack_json"])
+        self.assertEqual(legacy_status["identity_legacy_reason"], "Hello ACK has no 'capabilities' field")
+        self.assertTrue(legacy_status["host_bridge_path"].endswith("host/bridge.py"))
+        legacy_result = self.bridge.set_state("IDLE", 1, agent="CODEX")
+        self.assertIsNone(legacy_result["agent"])
+        legacy_status = self.bridge.status()
+        self.assertEqual(json.loads(legacy_status["last_set_state_command_json"])["agent"], "CODEX")
+        self.bridge.disconnect()
+
+        self.fake_firmware = "0.9.0-agent-display"
+        self.agent_capable = True
+        self.connect()
+        self.assertEqual(self.bridge.firmware, "0.9.0-agent-display")
+        self.assertTrue(self.bridge.status()["agent_identity_supported"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_received"], ["agent_identity"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"], ["agent_identity"])
+        codex = self.bridge.set_state("THINKING", 1, agent="CODEX")
+        claude = self.bridge.set_state("THINKING", 1, agent="CLAUDE_CODE")
+        self.assertEqual(codex["agent"], "CODEX")
+        self.assertEqual(claude["agent"], "CLAUDE_CODE")
+
+    def test_reconnect_clears_previous_firmware_capabilities(self):
+        self.agent_capable = True
+        self.connect()
+        self.assertTrue(self.bridge.status()["agent_identity_supported"])
+        self.bridge.disconnect()
+        self.agent_capable = False
+        self.fake_firmware = "0.8.1"
+        self.connect()
+        self.assertFalse(self.bridge.status()["agent_identity_supported"])
 
     def test_invalid_state_is_rejected_without_serial_write(self):
         self.connect()
@@ -203,7 +265,7 @@ class BridgeTests(unittest.TestCase):
             @staticmethod
             def status(): return {"mode": "MANUAL"}
             @staticmethod
-            def note_manual_confirmation(state): pass
+            def note_manual_confirmation(state, agent=None): pass
         with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", ManualLifecycle):
             self.bridge.connect(self.port.device, 1)
             self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
@@ -260,6 +322,30 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(code, 400)
             self.assertEqual(len(manager.events), 1)
 
+    def test_rest_codex_hook_event_is_normalized_without_usb_wait(self):
+        class FakeLifecycle:
+            def __init__(self): self.events = []
+            def ingest(self, event): self.events.append(event)
+        manager = FakeLifecycle()
+        handler = bridge.Handler.__new__(bridge.Handler)
+        native = {"session_id": "actual-session", "hook_event_name": "PermissionRequest",
+                  "tool_name": "Bash", "tool_use_id": "t-1", "tool_input": {"command": "private"}}
+        payload = sanitized_event(native)
+        self.assertNotIn("tool_input", payload)
+        encoded = json.dumps(payload).encode()
+        handler.headers = {"Content-Type": "application/json", "Content-Length": str(len(encoded))}
+        handler.path = "/api/v1/events"
+        handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+        handler._guard = lambda app=False: True
+        handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+        handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+        with patch.object(bridge, "lifecycle", manager), patch.object(bridge, "bridge", self.bridge), \
+             patch.object(self.bridge, "set_state", side_effect=AssertionError("HTTP must not wait for USB")):
+            handler.do_POST()
+        self.assertEqual(handler.response_code, 204)
+        self.assertEqual(manager.events[0].source, "codex")
+        self.assertEqual(manager.events[0].kind, "permission_waiting")
+
     def test_dashboard_claude_event_uses_lifecycle_dispatch_and_reports_ack(self):
         manager = bridge.AgentLifecycleManager(
             self.bridge.set_state, self.bridge.is_connected, self.bridge.get_timeout)
@@ -286,6 +372,33 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result["command_sent"], "THINKING")
         self.assertTrue(result["ack_received"])
         self.assertIsNone(result["ignored_reason"])
+        self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
+
+    def test_codex_hook_adapter_to_http_lifecycle_and_mock_usb_ack(self):
+        manager = bridge.AgentLifecycleManager(
+            self.bridge.set_state, self.bridge.is_connected, self.bridge.get_timeout)
+        self.addCleanup(manager.close)
+        self.bridge.lifecycle = manager
+        manager.configure("CODEX")
+        self.bridge.connect(self.port.device, 1)
+        self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
+        self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == "OFFLINE"))
+        native = {"hook_event_name": "UserPromptSubmit", "session_id": "codex-session",
+                  "turn_id": "turn-1", "prompt": "must not leave adapter"}
+        payload = sanitized_event(native)
+        self.assertNotIn("prompt", payload)
+        with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", manager):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            encoded = json.dumps(payload).encode()
+            handler.headers = {"Content-Type": "application/json", "Content-Length": str(len(encoded))}
+            handler.path = "/api/v1/events"
+            handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+            handler._guard = lambda app=False: True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+            handler.do_POST()
+        self.assertEqual(handler.response_code, 204)
+        self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == "THINKING"))
         self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
 
     def test_lifecycle_mode_endpoint_accepts_one_backend_mode(self):

@@ -33,14 +33,15 @@ class EyeRenderer {
   uint32_t renderCount() const { return renderCount_; }
   uint32_t invalidationCount() const { return invalidationCount_; }
   uint32_t fullScreenClearCount() const { return fullScreenClearCount_; }
+  static constexpr int16_t EyeTileWidth=116;
+  static constexpr int16_t EyeTileHeight=160;
+  static constexpr int16_t EyeTileTop=40;
   // Exposed for renderer regression tests and diagnostics, not used by the app UI.
   EyeBounds renderedEyeBounds(uint8_t index) const { return index<2 ? renderedBounds_[index] : EyeBounds{}; }
   EyeBounds lastCompositeBounds(uint8_t index) const { return index<2 ? compositeBounds_[index] : EyeBounds{}; }
 
  private:
   struct PupilPixel { int16_t x=0,y=0,radius=0; bool valid=false; };
-  static constexpr int16_t EyeTileWidth=116;
-  static constexpr int16_t EyeTileHeight=180;
   TFT_eSPI* tft_ = nullptr;
   alignas(TFT_eSprite) uint8_t eyeSpriteStorage_[sizeof(TFT_eSprite)]{};
   TFT_eSprite* eyeSprite_=nullptr;

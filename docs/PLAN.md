@@ -1,5 +1,16 @@
 # Implementation plan
 
+## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
+
+- [x] Support MANUAL, CLAUDE CODE, CODEX and AUTO modes through one host bridge and one USB connection.
+- [x] Coordinate Claude Code and Codex sessions in AUTO mode while preserving separate native hook adapters and settings.
+- [x] Add capability-gated agent identity to the backward-compatible `set_state` extension; retain state control for firmware 0.8.1.
+- [x] Render the active agent name and state icon with the firmware display renderer; the user confirmed both on the Wio Terminal.
+- [x] Verify Codex CLI hook integration against 0.177.4; IDE and desktop runtime surfaces remain unverified.
+- [x] Pass 91 host tests, firmware host-side C++ tests and the `seeed_wio_terminal` PlatformIO build.
+
+Host baseline `0.10.1-handshake-diagnostics`; firmware baseline `0.9.0-agent-display`. RAM and Flash measurements and the archived source snapshot are recorded in [BASELINES.md](BASELINES.md). Release packaging contains source only, not compiled firmware.
+
 ## Milestone 1 — Interactive Eyes
 
 Status: preserved. The USB milestone does not change `EyeRenderer`, LIS3DHTR driver/configuration, `Wire1`/0x18, mapping, filters, calibration, pupil containment, blink scheduling, or button short-press behavior. Existing motion/geometry host tests are retained.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone tinyPhos host and Claude Code setup menu."""
+"""Standalone tinyPhos host and coding assistant setup menu."""
 import argparse
 import json
 import os
@@ -18,6 +18,8 @@ def run_control(action, *args):
     needs_environment = action in {
         "start", "test", "test-claude", "install-claude-project", "uninstall-claude-project",
         "install-claude-global", "uninstall-claude-global", "uninstall-claude",
+        "install-codex-project", "uninstall-codex-project", "verify-codex-project",
+        "install-codex-global", "uninstall-codex-global", "verify-codex-global",
     }
     if needs_environment and not VENV_PYTHON.is_file():
         result = subprocess.call([sys.executable, str(CONTROL), "install-env"], cwd=ROOT)
@@ -259,6 +261,9 @@ def diagnostics():
     config_paths = [("Repository project hooks", ROOT / ".claude" / "settings.local.json"),
                     ("Repository project hooks", ROOT / ".claude" / "settings.json"),
                     ("Global hooks", Path.home() / ".claude" / "settings.json")]
+    codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+    config_paths.extend([("Codex project hooks", ROOT / ".codex" / "hooks.json"),
+                         ("Codex global hooks", codex_home / "hooks.json")])
     for label, path in config_paths:
         found, paths = inspect_hook_config(path)
         if label == "Global hooks" or path.is_file():
@@ -279,15 +284,53 @@ def diagnostics():
 
 MENU = (
     ("1", "Install / Update Host Environment", lambda: run_control("install-env")),
-    ("2", "Install Claude Code Hooks — Project", install_project),
-    ("3", "Install Claude Code Hooks — Global", install_global),
-    ("4", "Uninstall Project Hooks", uninstall_project),
-    ("5", "Uninstall Global Hooks", uninstall_global),
-    ("6", "Start Control Center", lambda: run_control("start")),
-    ("7", "Stop Control Center", lambda: run_control("stop")),
-    ("8", "Open Dashboard", lambda: run_control("open")),
-    ("9", "Run Diagnostics", diagnostics),
+    ("2", "Configure Claude Code", lambda: claude_menu()),
+    ("3", "Configure Codex", lambda: codex_menu()),
+    ("4", "Manage Installed Integrations", lambda: integration_menu()),
+    ("5", "Start Control Center", lambda: run_control("start")),
+    ("6", "Stop Control Center", lambda: run_control("stop")),
+    ("7", "Open Dashboard", lambda: run_control("open")),
+    ("8", "Run Diagnostics", diagnostics),
 )
+
+
+def claude_menu():
+    try:
+        choice = input("Claude Code: 1 Install project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify  0 Return: ").strip()
+    except (EOFError, KeyboardInterrupt): return 0
+    actions = {"1": install_project, "2": install_global, "3": uninstall_project,
+               "4": uninstall_global, "5": diagnostics}
+    return actions.get(choice, lambda: 0)()
+
+
+def codex_menu():
+    try:
+        choice = input("Codex: 1 Install project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify global  6 Verify project  0 Return: ").strip()
+    except (EOFError, KeyboardInterrupt): return 0
+    actions = {"1": ("install-codex-project", True), "2": ("install-codex-global", False),
+               "3": ("uninstall-codex-project", True), "4": ("uninstall-codex-global", False),
+               "5": ("verify-codex-global", False), "6": ("verify-codex-project", True)}
+    if choice not in actions: return 0
+    action, project_required = actions[choice]
+    if project_required:
+        project = choose_project_directory()
+        if project is None: return 0
+        project = project.expanduser().resolve()
+        print(f"Selected Codex project folder: {project}")
+        if not action.startswith("verify") and not confirm("Continue with this Codex project configuration?"): return 0
+        return run_control(action, project)
+    if action.endswith("global") and action.startswith(("install", "uninstall")):
+        verb = "Install" if action.startswith("install") else "Remove"
+        if not confirm(f"{verb} the Codex hook globally for this user?"): return 0
+        return run_control(action, "--yes")
+    return run_control(action)
+
+
+def integration_menu():
+    try:
+        choice = input("Manage integrations: 1 Claude Code  2 Codex  0 Return: ").strip()
+    except (EOFError, KeyboardInterrupt): return 0
+    return {"1": claude_menu, "2": codex_menu}.get(choice, lambda: 0)()
 
 
 def main(argv=None):

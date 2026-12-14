@@ -1,0 +1,10 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {"label": "tinyPhos — Start Control Center", "type": "process", "command": "python3", "args": ["${workspaceFolder}/start.py"], "windows": {"command": "py", "args": ["-3", "${workspaceFolder}/start.py"]}, "problemMatcher": []},
+    {"label": "tinyPhos — Stop Control Center", "type": "process", "command": "python3", "args": ["${workspaceFolder}/stop.py"], "windows": {"command": "py", "args": ["-3", "${workspaceFolder}/stop.py"]}, "problemMatcher": []},
+    {"label": "tinyPhos — Open Dashboard", "type": "process", "command": "python3", "args": ["${workspaceFolder}/host/control.py", "open"], "windows": {"command": "py", "args": ["-3", "${workspaceFolder}/host/control.py", "open"]}, "problemMatcher": []},
+    {"label": "tinyPhos — Uninstall Claude Hooks (Global)", "type": "process", "command": "python3", "args": ["${workspaceFolder}/setup.py", "--action", "uninstall-global-hooks"], "windows": {"command": "py", "args": ["-3", "${workspaceFolder}/setup.py", "--action", "uninstall-global-hooks"]}, "problemMatcher": []},
+    {"label": "tinyPhos — Configure Codex Hooks", "type": "process", "command": "python3", "args": ["${workspaceFolder}/setup.py"], "windows": {"command": "py", "args": ["-3", "${workspaceFolder}/setup.py"]}, "problemMatcher": []}
+  ]
+}

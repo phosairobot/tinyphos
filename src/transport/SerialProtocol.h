@@ -6,8 +6,10 @@ struct SerialProtocolMessage {
   char id[25];
   char type[25];
   char state[25];
+  char agent[25];
   int version;
   bool hasState;
+  bool hasAgent;
 };
 
 // Parses the common protocol envelope from a bounded, single-line JSON object.

@@ -15,6 +15,11 @@ int main() {
   assert(serialProtocolParse(stateCommand,std::strlen(stateCommand),message));
   assert(message.hasState);
   assert(std::strcmp(message.state,"THINKING")==0);
+  assert(!message.hasAgent);
+  const char* identifiedState="{\"v\":1,\"id\":\"s2\",\"type\":\"set_state\",\"state\":\"IDLE\",\"agent\":\"CLAUDE_CODE\"}";
+  assert(serialProtocolParse(identifiedState,std::strlen(identifiedState),message));
+  assert(message.hasState && message.hasAgent);
+  assert(std::strcmp(message.agent,"CLAUDE_CODE")==0);
   const char* longState="{\"v\":1,\"id\":\"s2\",\"type\":\"set_state\",\"state\":\"THINKING_BUT_INVALID_AND_TOO_LONG\"}";
   assert(serialProtocolParse(longState,std::strlen(longState),message));
   assert(message.hasState);

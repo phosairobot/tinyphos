@@ -1,20 +1,29 @@
 #pragma once
 #include <Arduino.h>
 #include <stdint.h>
+#include <string.h>
 
 #define TFT_BLACK 0x0000
 #define TFT_WHITE 0xFFFF
+#define TFT_CYAN 0x07FF
+#define MC_DATUM 4
 
 class TFT_eSPI {
  public:
   void fillScreen(uint16_t) { ++fullScreenFills; }
-  void fillRect(int32_t, int32_t, int32_t, int32_t, uint32_t) { ++rectFills; }
+  void fillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t) { ++rectFills; lastRectX=x;lastRectY=y;lastRectW=w;lastRectH=h; }
   void fillEllipse(int32_t, int32_t, int32_t, int32_t, uint32_t) { ++ellipseFills; }
   void fillRoundRect(int32_t, int32_t, int32_t, int32_t, int32_t, uint32_t) { ++roundRectFills; }
   void fillCircle(int32_t, int32_t, int32_t, uint32_t) { ++circleFills; }
+  void drawCircle(int32_t, int32_t, int32_t, uint32_t) { ++circleDraws; }
+  void drawRoundRect(int32_t, int32_t, int32_t, int32_t, int32_t, uint32_t) { ++roundRectDraws; }
   void drawLine(int32_t, int32_t, int32_t, int32_t, uint32_t) { ++lines; }
   void fillTriangle(int32_t,int32_t,int32_t,int32_t,int32_t,int32_t,uint32_t) { ++triangles; }
-  uint32_t fullScreenFills=0,rectFills=0,ellipseFills=0,roundRectFills=0,circleFills=0,lines=0,triangles=0,spritePushes=0;
+  void setTextColor(uint16_t,uint16_t) {}
+  int16_t textWidth(const char* text,uint8_t font=1) const { return static_cast<int16_t>((text?strlen(text):0)*(font==2?12:6)); }
+  int16_t drawString(const char*,int32_t,int32_t,uint8_t=1) { ++strings; return 0; }
+  int32_t lastRectX=0,lastRectY=0,lastRectW=0,lastRectH=0;
+  uint32_t fullScreenFills=0,rectFills=0,ellipseFills=0,roundRectFills=0,circleFills=0,circleDraws=0,roundRectDraws=0,lines=0,triangles=0,spritePushes=0,strings=0;
 };
 
 class TFT_eSprite : public TFT_eSPI {

@@ -1,9 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-labelledby="title desc">
-  <title id="title">Offline tinyPhos eyes</title>
-  <desc id="desc">The tinyPhos Classic eye style showing the Offline expression on a black display.</desc>
+  <title id="title">tinyPhos CLAUDE CODE OFFLINE display</title>
+  <desc id="desc">320 by 240 display rendered by the tinyPhos firmware renderer, showing CLAUDE CODE, the OFFLINE eyes and the matching state icon.</desc>
   <rect width="320" height="240" fill="#000000"/>
-  <ellipse cx="98" cy="120" rx="52" ry="10" fill="#737B86"/>
-  <rect x="46" y="109" width="104" height="4" rx="2" fill="#000000"/>
-  <ellipse cx="222" cy="120" rx="52" ry="10" fill="#737B86"/>
-  <rect x="170" y="109" width="104" height="4" rx="2" fill="#000000"/>
+<path fill="#737983" d="M182 113h81v1h-81zM58 113h81v1h-81zM179 114h87v1h-87zM55 114h87v1h-87zM52 115h93v1h-93zM176 115h93v1h-93zM174 116h97v1h-97zM50 116h97v1h-97zM172 117h101v1h-101zM48 117h101v1h-101zM171 118h103v2h-103zM47 118h103v2h-103zM170 120h105v1h-105zM46 120h105v1h-105zM171 121h103v2h-103zM47 121h103v2h-103zM172 123h101v1h-101zM48 123h101v1h-101zM174 124h97v1h-97zM50 124h97v1h-97zM52 125h93v1h-93zM176 125h93v1h-93zM179 126h87v1h-87zM55 126h87v1h-87zM182 127h81v1h-81zM58 127h81v1h-81zM63 128h71v1h-71zM187 128h71v1h-71zM69 129h59v1h-59zM193 129h59v1h-59zM77 130h43v1h-43zM201 130h43v1h-43zM222 131h1v1h-1zM98 131h1v1h-1zM165 215h2v1h-2zM154 215h2v1h-2zM167 216h1v2h-1zM153 216h1v2h-1zM168 218h1v2h-1zM152 218h1v2h-1zM160 211h1v11h-1zM151 220h1v5h-1zM169 220h1v5h-1zM168 225h1v2h-1zM152 225h1v2h-1zM167 227h1v2h-1zM153 227h1v2h-1zM154 229h2v1h-2zM165 229h2v1h-2zM156 230h2v1h-2zM163 230h2v1h-2zM158 231h5v1h-5z"/>
+<path fill="#BDBEBD" d="M214 3h10v2h-10zM120 3h6v2h-6zM96 3h6v2h-6zM154 3h10v2h-10zM202 3h6v2h-6zM192 3h6v2h-6zM180 3h6v2h-6zM142 3h6v2h-6zM102 5h2v2h-2zM148 5h2v2h-2zM186 5h2v2h-2zM208 5h2v2h-2zM214 5h2v4h-2zM154 5h2v4h-2zM126 5h2v6h-2zM118 5h2v6h-2zM214 9h8v2h-8zM154 9h8v2h-8zM150 7h2v6h-2zM210 7h2v6h-2zM118 11h10v2h-10zM130 3h2v12h-2zM138 3h2v12h-2zM106 3h2v12h-2zM178 5h2v10h-2zM190 5h2v10h-2zM94 5h2v10h-2zM202 5h2v10h-2zM142 5h2v10h-2zM198 5h2v10h-2zM214 11h2v4h-2zM154 11h2v4h-2zM102 13h2v2h-2zM148 13h2v2h-2zM186 13h2v2h-2zM208 13h2v2h-2zM126 13h2v4h-2zM118 13h2v4h-2zM214 15h10v2h-10zM96 15h6v2h-6zM154 15h10v2h-10zM106 15h10v2h-10zM132 15h6v2h-6zM192 15h6v2h-6zM202 15h6v2h-6zM180 15h6v2h-6zM142 15h6v2h-6z"/>
 </svg>

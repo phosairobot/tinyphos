@@ -1,8 +1,12 @@
 # Preserved firmware baselines
 
-## Current firmware source: `0.8.1-emotional-eyes-fix`
+## Stable multi-agent baseline — host `0.10.1-handshake-diagnostics`, firmware `0.9.0-agent-display`
 
-This is the firmware source present in the project checkout and the baseline preserved by the documentation and distribution work. It has not been changed. No separate 0.8.1 archive is present in `backups/`.
+The hardware-validated source baseline is Git commit `430cbd9` on `feature/codex-integration`. A local source archive is stored at `backups/tinyphos-0.10.1-multi-agent.tar.gz`; it contains tracked source only and is excluded from distribution archives. SHA-256: `83ca4f5e3c4f4c75cfc198c927a53aeb90d6703b7fff26a69ccdc3a7c4c73b94`. The Wio displays agent identities and state icons; Claude Code and Codex events share the host bridge and AUTO coordination. Host tests passed (91); firmware host-side tests and PlatformIO build passed. The baseline uses 9,208 bytes static RAM and 93,392 bytes Flash. No compiled firmware is included in the source archive.
+
+## Firmware source baseline: `0.8.1-emotional-eyes-fix`
+
+This historical baseline is preserved at Git commit `2270198` on `feature/codex-integration` and in a local Git bundle made before the agent-display changes. The Wio Terminal PlatformIO build measured 8,984 bytes static RAM and 90,848 bytes Flash before the change. It remains available for renderer comparison.
 
 ## `0.7.1-claude-stable`
 

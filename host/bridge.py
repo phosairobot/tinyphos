@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 from lifecycle import AgentLifecycleManager, default_mode_config_path
 from integrations.claude_code.event_mapper import normalize_claude_event
+from integrations.codex.event_mapper import normalize_codex_event
 from serial_ports import choose_port, enumerate_ports
 
 try:
@@ -29,7 +30,7 @@ MAX_BODY = 4096
 DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.9.1-distribution-ready"
+HOST_VERSION = "0.10.1-handshake-diagnostics"
 
 
 class RequestCancelled(Exception):
@@ -43,6 +44,14 @@ class DeviceBridge:
         self.port = ""
         self.state = "DISCONNECTED"
         self.firmware = ""
+        self.agent_identity_supported = False
+        self.hello_command_json = None
+        self.hello_ack_json = None
+        self.hello_capabilities_received = None
+        self.hello_capabilities_recognized = []
+        self.identity_legacy_reason = "No hello ACK received in this connection"
+        self.last_set_state_command_json = None
+        self.confirmed_agent = None
         self.ack_latency_ms = None
         self.timeout_seconds = DEFAULT_TIMEOUT
         self.last_error = ""
@@ -71,6 +80,14 @@ class DeviceBridge:
                 "connected": self.state == "CONNECTED",
                 "port": self.port or None, "serial_open": bool(self.ser and self.ser.is_open),
                 "firmware": self.firmware or None, "ack_latency_ms": self.ack_latency_ms,
+                "agent_identity_supported": self.agent_identity_supported,
+                "host_bridge_path": str(Path(__file__).resolve()),
+                "hello_command_json": self.hello_command_json,
+                "hello_ack_json": self.hello_ack_json,
+                "hello_capabilities_received": self.hello_capabilities_received,
+                "hello_capabilities_recognized": list(self.hello_capabilities_recognized),
+                "identity_legacy_reason": self.identity_legacy_reason,
+                "last_set_state_command_json": self.last_set_state_command_json,
                 "timeout_seconds": self.timeout_seconds, "last_error": self.last_error,
                 "last_confirmed_state": self.last_confirmed_state,
                 "pending_state": self.pending_state,
@@ -136,6 +153,14 @@ class DeviceBridge:
             self.ser, self.port = ser, port
             self.state = "HANDSHAKING"
             self.firmware = ""
+            self.agent_identity_supported = False
+            self.hello_command_json = None
+            self.hello_ack_json = None
+            self.hello_capabilities_received = None
+            self.hello_capabilities_recognized = []
+            self.identity_legacy_reason = "Waiting for hello ACK"
+            self.last_set_state_command_json = None
+            self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
             self.last_confirmed_state = None
@@ -157,6 +182,14 @@ class DeviceBridge:
                 raise RuntimeError("A USB request is already pending")
             self.state = "HANDSHAKING"
             self.firmware = ""
+            self.agent_identity_supported = False
+            self.hello_command_json = None
+            self.hello_ack_json = None
+            self.hello_capabilities_received = None
+            self.hello_capabilities_recognized = []
+            self.identity_legacy_reason = "Waiting for hello ACK"
+            self.last_set_state_command_json = None
+            self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
             event, cancel = self._prepare_request_locked("hello", None)
@@ -164,9 +197,11 @@ class DeviceBridge:
         self._start_worker(generation, event, cancel, "hello", None, timeout, stabilize=False)
         return {"ok": True, "state": "HANDSHAKING", "port": self.port, "timeout_seconds": timeout}
 
-    def set_state(self, state, timeout_seconds=None, lifecycle=False):
+    def set_state(self, state, timeout_seconds=None, lifecycle=False, agent="tinyPhos"):
         if not isinstance(state, str) or state not in VALID_STATES:
             raise ValueError("state must be one of the defined AgentState values")
+        if agent not in ("tinyPhos", "CLAUDE_CODE", "CODEX", "AUTO"):
+            raise ValueError("agent must be tinyPhos, CLAUDE_CODE, CODEX, or AUTO")
         if timeout_seconds is not None:
             self.set_timeout(timeout_seconds)
         with self.lock:
@@ -176,7 +211,8 @@ class DeviceBridge:
                 raise RuntimeError("A USB request is already pending")
             event, cancel = self._prepare_request_locked("set_state", state)
             generation, timeout = self.generation, self.timeout_seconds
-        self._start_worker(generation, event, cancel, "set_state", state, timeout, stabilize=False)
+        self._start_worker(generation, event, cancel, "set_state", state, timeout,
+                           stabilize=False, requested_agent=agent)
         if not event.wait(timeout + 1.0):
             cancelled_worker = None
             expired = False
@@ -207,7 +243,8 @@ class DeviceBridge:
                     raise TimeoutError(result)
                 raise RuntimeError(result)
             return {"ok": True, "state": state, "result": result,
-                    "ack_latency_ms": self.ack_latency_ms}
+                    "ack_latency_ms": self.ack_latency_ms,
+                    "agent": self.confirmed_agent}
 
     def _prepare_request_locked(self, kind, requested_state):
         self.request_pending = True
@@ -218,13 +255,16 @@ class DeviceBridge:
             self.last_command_result = f"PENDING {requested_state}"
         return self.active_event, self.active_cancel
 
-    def _start_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize):
+    def _start_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize,
+                      requested_agent=None):
         worker = threading.Thread(target=self._request_worker,
-                                  args=(generation, event, cancel, kind, requested_state, timeout, stabilize),
+                                  args=(generation, event, cancel, kind, requested_state, timeout, stabilize,
+                                        requested_agent),
                                   daemon=True)
         worker.start()
 
-    def _request_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize):
+    def _request_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize,
+                        requested_agent=None):
         with self.lock:
             ser = self.ser
         if ser is None:
@@ -244,11 +284,22 @@ class DeviceBridge:
                 message = {"v": 1, "id": msg_id, "type": kind}
                 if kind == "set_state":
                     message["state"] = requested_state
+                    if requested_agent is not None:
+                        message["agent"] = requested_agent
                 wire = (json.dumps(message, separators=(",", ":")) + "\n").encode("ascii")
+                raw_command_json = wire[:-1].decode("ascii")
                 started = time.monotonic()
                 written = ser.write(wire)
                 if written != len(wire):
                     raise RuntimeError(f"Partial USB write: {written}/{len(wire)} bytes")
+                if kind == "hello":
+                    self.hello_command_json = raw_command_json
+                    self.hello_ack_json = None
+                    self.hello_capabilities_received = None
+                    self.hello_capabilities_recognized = []
+                    self.identity_legacy_reason = "Hello sent; waiting for matching ACK"
+                else:
+                    self.last_set_state_command_json = raw_command_json
             self.log("HELLO TX" if kind == "hello" else "STATE TX", msg_id if kind == "hello" else f"id={msg_id} state={requested_state}")
             deadline = started + timeout
             rx = bytearray()
@@ -283,9 +334,29 @@ class DeviceBridge:
                         self.ack_latency_ms = latency
                         if kind == "hello":
                             self.firmware = str(response.get("firmware") or "")
+                            capabilities = response.get("capabilities", [])
+                            self.agent_identity_supported = (isinstance(capabilities, list) and
+                                                             "agent_identity" in capabilities)
+                            self.hello_ack_json = raw.rstrip(b"\r").decode("utf-8", errors="replace")
+                            self.hello_capabilities_received = response.get("capabilities")
+                            self.hello_capabilities_recognized = ([capability for capability in capabilities
+                                                                   if capability == "agent_identity"]
+                                                                  if isinstance(capabilities, list) else [])
+                            if self.agent_identity_supported:
+                                self.identity_legacy_reason = "Capability 'agent_identity' recognized in hello ACK"
+                            elif "capabilities" not in response:
+                                self.identity_legacy_reason = "Hello ACK has no 'capabilities' field"
+                            elif not isinstance(capabilities, list):
+                                self.identity_legacy_reason = "Hello ACK 'capabilities' field is not a JSON array"
+                            else:
+                                self.identity_legacy_reason = "Hello ACK capabilities do not contain exact value 'agent_identity'"
                             self.state = "CONNECTED"
                         else:
+                            ack_agent = response.get("agent")
+                            if ack_agent is not None and ack_agent != requested_agent:
+                                raise RuntimeError("ACK agent does not match the requested identity")
                             self.last_confirmed_state = requested_state
+                            self.confirmed_agent = ack_agent
                             self.last_command_result = f"CONFIRMED {requested_state}"
                         self.request_pending = False
                         self.pending_state = None
@@ -304,6 +375,7 @@ class DeviceBridge:
                     if kind == "hello":
                         self.state = "TIMEOUT"
                         self.last_error = f"No matching hello ACK within {timeout}s"
+                        self.identity_legacy_reason = self.last_error
                     else:
                         self.last_command_result = f"TIMEOUT set_state {requested_state} after {timeout}s"
                     self.request_pending = False
@@ -318,6 +390,7 @@ class DeviceBridge:
                     self.last_error = str(exc)
                     if kind == "hello":
                         self.state = "ERROR"
+                        self.identity_legacy_reason = f"Handshake failed: {exc}"
                     else:
                         self.last_command_result = f"ERROR {exc}"
                     self.request_pending = False
@@ -337,6 +410,8 @@ class DeviceBridge:
             port, self.port = self.port, ""
             self.state = "DISCONNECTED"
             self.firmware = ""
+            self.agent_identity_supported = False
+            self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
             self.request_pending = False
@@ -362,9 +437,12 @@ class DeviceBridge:
 bridge = DeviceBridge()
 lifecycle = AgentLifecycleManager(
     send_state=lambda state, timeout: bridge.set_state(state, timeout, lifecycle=True),
+    send_agent_state=lambda state, agent, timeout: bridge.set_state(
+        state, timeout, lifecycle=True, agent=agent),
     is_connected=bridge.is_connected,
     get_timeout=bridge.get_timeout,
     mode_config_path=default_mode_config_path(),
+    log_event=bridge.log,
 )
 bridge.lifecycle = lifecycle
 
@@ -411,7 +489,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._guard(): return
         if self.path == "/health":
-            self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid()})
+            self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid(),
+                             "host_version": HOST_VERSION,
+                             "bridge_path": str(Path(__file__).resolve()),
+                             "diagnostic_schema": 1})
         elif self.path == "/api/v1/session": self._json(200, {"token": bridge.token})
         elif self.path == "/api/v1/devices": self._json(200, {"devices": bridge.ports()})
         elif self.path == "/api/v1/status": self._json(200, bridge.status())
@@ -430,20 +511,27 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict): raise ValueError("JSON object required")
             if self.path == "/api/v1/events":
-                event = normalize_claude_event(body)
+                source = body.get("source")
+                event = normalize_codex_event(body) if source == "codex" else normalize_claude_event(body)
                 lifecycle.ingest(event)
                 self.send_response(204)
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 return
             if self.path == "/api/v1/events/test":
-                if body:
-                    raise ValueError("test event endpoint does not accept a payload")
+                if set(body) - {"source"}:
+                    raise ValueError("test event accepts only a source")
                 event_id = "dashboard-" + uuid.uuid4().hex
-                event = normalize_claude_event({
-                    "source": "claude-code", "session_id": "dashboard-test",
+                source = body.get("source", "claude-code")
+                if source not in ("claude-code", "codex"):
+                    raise ValueError("unsupported test event source")
+                event_payload = {
+                    "source": source, "session_id": "dashboard-test",
                     "event": "UserPromptSubmit", "event_id": event_id,
-                })
+                }
+                event = (normalize_codex_event({"hook_event_name": "UserPromptSubmit",
+                         "session_id": "dashboard-test", "event_id": event_id})
+                         if source == "codex" else normalize_claude_event(event_payload))
                 lifecycle.ingest(event, diagnostic=True)
                 result = lifecycle.wait_for_event(event_id, bridge.get_timeout() + 1.0)
                 if result is None:
@@ -465,10 +553,10 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/v1/config": result = bridge.set_timeout(body.get("timeout_seconds"))
             elif self.path == "/api/v1/state":
                 if lifecycle.status()["mode"] != "MANUAL":
-                    self._json(409, {"error": "Manual state control is disabled in CLAUDE_CODE mode"})
+                    self._json(409, {"error": "Manual state control is disabled in automatic mode"})
                     return
                 result = bridge.set_state(body.get("state"), body.get("timeout_seconds"))
-                lifecycle.note_manual_confirmation(result["state"])
+                lifecycle.note_manual_confirmation(result["state"], result.get("agent"))
             else:
                 self._json(404, {"error": "not found"})
                 return

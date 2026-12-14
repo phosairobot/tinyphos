@@ -6,7 +6,7 @@
 - C++ firmware built with PlatformIO; the configured environment is `seeed_wio_terminal`.
 - Python 3.9+ host, with `pyserial` from `host/requirements.txt`.
 - Local HTML/CSS/JavaScript Control Center.
-- Optional Claude Code command hooks.
+- Optional Claude Code and Codex native command hooks.
 
 VS Code is optional. It provides tasks for firmware build/upload, host operation and tests.
 
@@ -29,6 +29,7 @@ c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Iinclude test/test_motion_math.c
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic test/test_serial_protocol.cpp src/transport/SerialProtocol.cpp -o /tmp/tinyphos-protocol-tests && /tmp/tinyphos-protocol-tests
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic test/test_agent_state_machine.cpp src/agent/AgentStateMachine.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-agent-tests && /tmp/tinyphos-agent-tests
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/transport -Isrc/agent test/test_serial_transport.cpp src/transport/SerialTransport.cpp src/transport/SerialProtocol.cpp src/agent/AgentStateMachine.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-transport-tests && /tmp/tinyphos-transport-tests
+c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/graphics -Isrc/agent test/test_agent_display.cpp src/graphics/AgentDisplay.cpp src/agent/AgentStateMachine.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-agent-display-tests && /tmp/tinyphos-agent-display-tests
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/graphics test/test_eye_expressions.cpp src/graphics/EyeRenderer.cpp src/graphics/EyeExpressionController.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-eye-expression-tests && /tmp/tinyphos-eye-expression-tests
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks test/test_buzzer_controller.cpp src/audio/BuzzerController.cpp src/audio/SoundProfiles.cpp src/agent/AgentStateMachine.cpp -o /tmp/tinyphos-audio-tests && /tmp/tinyphos-audio-tests
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude test/test_button_controller.cpp src/input/ButtonController.cpp -o /tmp/tinyphos-button-tests && /tmp/tinyphos-button-tests
@@ -40,7 +41,7 @@ These host-side checks do not replace build, upload or physical validation on a 
 python3 test/generate_eye_previews.py
 ```
 
-The generated comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
+The legacy comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). The current renderer preview, including agent names and state icons for all nine states and three styles, is [agent-display-0.9.0.png](previews/agent-display-0.9.0.png). The generator also refreshes the nine SVG display examples and banner from the firmware renderer. Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
 
 ## Build and upload
 
