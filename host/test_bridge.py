@@ -313,6 +313,33 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(result["ignored_reason"])
         self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
 
+    def test_codex_hook_adapter_to_http_lifecycle_and_mock_usb_ack(self):
+        manager = bridge.AgentLifecycleManager(
+            self.bridge.set_state, self.bridge.is_connected, self.bridge.get_timeout)
+        self.addCleanup(manager.close)
+        self.bridge.lifecycle = manager
+        manager.configure("CODEX")
+        self.bridge.connect(self.port.device, 1)
+        self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
+        self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == "OFFLINE"))
+        native = {"hook_event_name": "UserPromptSubmit", "session_id": "codex-session",
+                  "turn_id": "turn-1", "prompt": "must not leave adapter"}
+        payload = sanitized_event(native)
+        self.assertNotIn("prompt", payload)
+        with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", manager):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            encoded = json.dumps(payload).encode()
+            handler.headers = {"Content-Type": "application/json", "Content-Length": str(len(encoded))}
+            handler.path = "/api/v1/events"
+            handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+            handler._guard = lambda app=False: True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+            handler.do_POST()
+        self.assertEqual(handler.response_code, 204)
+        self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == "THINKING"))
+        self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
+
     def test_lifecycle_mode_endpoint_accepts_one_backend_mode(self):
         class FakeLifecycle:
             def __init__(self): self.mode = "MANUAL"
