@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-labelledby="title desc">
+  <title id="title">Done tinyPhos eyes</title>
+  <desc id="desc">The tinyPhos Classic eye style showing the Done expression on a black display.</desc>
+  <rect width="320" height="240" fill="#000000"/>
+  <path d="M 51 120 L 59 113 L 67 108 L 75 104 L 82 100 L 90 99 L 98 98 L 106 99 L 114 100 L 121 104 L 129 108 L 137 113 L 145 120 L 145 130 L 137 123 L 129 118 L 121 114 L 114 110 L 106 109 L 98 108 L 90 109 L 82 110 L 75 114 L 67 118 L 59 123 L 51 130 Z" fill="#43DC83"/>
+  <path d="M 175 120 L 183 113 L 191 108 L 199 104 L 206 100 L 214 99 L 222 98 L 230 99 L 238 100 L 245 104 L 253 108 L 261 113 L 269 120 L 269 130 L 261 123 L 253 118 L 245 114 L 238 110 L 230 109 L 222 108 L 214 109 L 206 110 L 199 114 L 191 118 L 183 123 L 175 130 Z" fill="#43DC83"/>
+</svg>

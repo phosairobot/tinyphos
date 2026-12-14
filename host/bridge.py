@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Local tinyPhos hello and explicit agent-state USB bridge."""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import threading
+import time
+import uuid
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+from lifecycle import AgentLifecycleManager, default_mode_config_path
+from integrations.claude_code.event_mapper import normalize_claude_event
+from serial_ports import choose_port, enumerate_ports
+
+try:
+    from serial import Serial, SerialException
+except ImportError as exc:
+    raise SystemExit("pyserial missing. Use the VS Code Start Control Center task to create its venv.") from exc
+
+ROOT = Path(__file__).resolve().parent
+HOST, PORT, BAUD = "127.0.0.1", 8765, 115200
+MAX_BODY = 4096
+DEFAULT_TIMEOUT = 30
+SETTLE_SECONDS = 2.0
+VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
+HOST_VERSION = "0.9.1-distribution-ready"
+
+
+class RequestCancelled(Exception):
+    pass
+
+
+class DeviceBridge:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.ser = None
+        self.port = ""
+        self.state = "DISCONNECTED"
+        self.firmware = ""
+        self.ack_latency_ms = None
+        self.timeout_seconds = DEFAULT_TIMEOUT
+        self.last_error = ""
+        self.last_confirmed_state = None
+        self.pending_state = None
+        self.last_command_result = "NONE"
+        self.request_pending = False
+        self.active_event = None
+        self.active_cancel = None
+        self.generation = 0
+        self.logs = deque(maxlen=80)
+        self.token = secrets.token_urlsafe(24)
+        self.lifecycle = None
+
+    def log(self, category, message):
+        with self.lock:
+            self.logs.append({"time": time.strftime("%H:%M:%S"), "category": category, "message": message})
+
+    def ports(self):
+        return enumerate_ports()
+
+    def status(self):
+        with self.lock:
+            snapshot = {
+                "bridge": "online", "state": self.state,
+                "connected": self.state == "CONNECTED",
+                "port": self.port or None, "serial_open": bool(self.ser and self.ser.is_open),
+                "firmware": self.firmware or None, "ack_latency_ms": self.ack_latency_ms,
+                "timeout_seconds": self.timeout_seconds, "last_error": self.last_error,
+                "last_confirmed_state": self.last_confirmed_state,
+                "pending_state": self.pending_state,
+                "last_command_result": self.last_command_result,
+                "request_pending": self.request_pending,
+                "host_version": HOST_VERSION,
+                "logs": list(self.logs),
+            }
+        snapshot["lifecycle"] = self.lifecycle.status() if self.lifecycle else {
+            "host_version": HOST_VERSION, "mode": "MANUAL", "integration_enabled": False,
+            "integration_state": "DISABLED", "desired_state": None,
+            "confirmed_state": snapshot["last_confirmed_state"], "pending_state": None,
+            "last_event": None, "active_sessions": 0,
+            "last_command_result": "NONE", "last_error": "",
+        }
+        return snapshot
+
+    def is_connected(self):
+        with self.lock:
+            return bool(self.ser and self.ser.is_open and self.state == "CONNECTED")
+
+    def get_timeout(self):
+        with self.lock:
+            return self.timeout_seconds
+
+    def set_timeout(self, value):
+        try:
+            timeout = int(value)
+        except (TypeError, ValueError):
+            raise ValueError("timeout_seconds must be an integer from 1 to 30")
+        if not 1 <= timeout <= DEFAULT_TIMEOUT:
+            raise ValueError("timeout_seconds must be from 1 to 30")
+        with self.lock:
+            self.timeout_seconds = timeout
+        return {"timeout_seconds": timeout}
+
+    def connect(self, requested="", timeout_seconds=None):
+        if timeout_seconds is not None:
+            self.set_timeout(timeout_seconds)
+        with self.lock:
+            if self.ser and self.ser.is_open:
+                raise RuntimeError("Port already open; use Hello for a manual retry")
+        ports = self.ports()
+        try:
+            port = choose_port(ports, requested)
+        except RuntimeError as exc:
+            with self.lock:
+                self.state = "ERROR"
+                self.last_error = str(exc)
+            self.log("ERROR", self.last_error)
+            raise RuntimeError(self.last_error) from exc
+        try:
+            ser = Serial(port=port, baudrate=BAUD, timeout=0.1, write_timeout=1.0)
+        except (SerialException, OSError) as exc:
+            with self.lock:
+                self.state = "ERROR"
+                self.last_error = f"Cannot open {port}: {exc}"
+            self.log("ERROR", self.last_error)
+            raise RuntimeError(self.last_error) from exc
+        with self.lock:
+            self.generation += 1
+            generation = self.generation
+            self.ser, self.port = ser, port
+            self.state = "HANDSHAKING"
+            self.firmware = ""
+            self.ack_latency_ms = None
+            self.last_error = ""
+            self.last_confirmed_state = None
+            self.last_command_result = "NONE"
+            event, cancel = self._prepare_request_locked("hello", None)
+            timeout = self.timeout_seconds
+        self.log("CONNECTION", f"Port opened: {port} at {BAUD} baud")
+        self._start_worker(generation, event, cancel, "hello", None, timeout, stabilize=True)
+        return {"ok": True, "state": "HANDSHAKING", "port": port,
+                "timeout_seconds": timeout, "stabilize_seconds": 2.0}
+
+    def hello(self, timeout_seconds=None):
+        if timeout_seconds is not None:
+            self.set_timeout(timeout_seconds)
+        with self.lock:
+            if not self.ser or not self.ser.is_open:
+                raise RuntimeError("USB port is closed; press Connect first")
+            if self.request_pending:
+                raise RuntimeError("A USB request is already pending")
+            self.state = "HANDSHAKING"
+            self.firmware = ""
+            self.ack_latency_ms = None
+            self.last_error = ""
+            event, cancel = self._prepare_request_locked("hello", None)
+            generation, timeout = self.generation, self.timeout_seconds
+        self._start_worker(generation, event, cancel, "hello", None, timeout, stabilize=False)
+        return {"ok": True, "state": "HANDSHAKING", "port": self.port, "timeout_seconds": timeout}
+
+    def set_state(self, state, timeout_seconds=None, lifecycle=False):
+        if not isinstance(state, str) or state not in VALID_STATES:
+            raise ValueError("state must be one of the defined AgentState values")
+        if timeout_seconds is not None:
+            self.set_timeout(timeout_seconds)
+        with self.lock:
+            if not self.ser or not self.ser.is_open or self.state != "CONNECTED":
+                raise RuntimeError("Wio is not connected")
+            if self.request_pending:
+                raise RuntimeError("A USB request is already pending")
+            event, cancel = self._prepare_request_locked("set_state", state)
+            generation, timeout = self.generation, self.timeout_seconds
+        self._start_worker(generation, event, cancel, "set_state", state, timeout, stabilize=False)
+        if not event.wait(timeout + 1.0):
+            cancelled_worker = None
+            expired = False
+            with self.lock:
+                # The worker normally owns timeout completion. This is a
+                # bounded fallback so a failed worker can never leave the UI
+                # pending forever. Keep a healthy USB connection open.
+                if (self.active_event is event and generation == self.generation
+                        and self.ser is not None):
+                    cancelled_worker = self.active_cancel
+                    self.last_command_result = f"TIMEOUT set_state {state} after {timeout}s"
+                    self.request_pending = False
+                    self.pending_state = None
+                    self.active_event = None
+                    self.active_cancel = None
+                    expired = True
+            if cancelled_worker:
+                cancelled_worker.set()
+            if expired:
+                event.set()
+                self.log("TIMEOUT", f"set_state after {timeout}s; pending request cleared")
+        with self.lock:
+            if generation != self.generation:
+                raise RequestCancelled("State request cancelled by disconnect")
+            result = self.last_command_result
+            if result != f"CONFIRMED {state}":
+                if result.startswith("TIMEOUT"):
+                    raise TimeoutError(result)
+                raise RuntimeError(result)
+            return {"ok": True, "state": state, "result": result,
+                    "ack_latency_ms": self.ack_latency_ms}
+
+    def _prepare_request_locked(self, kind, requested_state):
+        self.request_pending = True
+        self.pending_state = requested_state
+        self.active_event = threading.Event()
+        self.active_cancel = threading.Event()
+        if kind == "set_state":
+            self.last_command_result = f"PENDING {requested_state}"
+        return self.active_event, self.active_cancel
+
+    def _start_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize):
+        worker = threading.Thread(target=self._request_worker,
+                                  args=(generation, event, cancel, kind, requested_state, timeout, stabilize),
+                                  daemon=True)
+        worker.start()
+
+    def _request_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize):
+        with self.lock:
+            ser = self.ser
+        if ser is None:
+            return
+        if stabilize:
+            if cancel.wait(SETTLE_SECONDS):
+                return
+            if cancel.is_set():
+                return
+        try:
+            with self.lock:
+                if generation != self.generation or self.ser is not ser or cancel.is_set():
+                    return
+                if stabilize:
+                    ser.reset_input_buffer()
+                msg_id = uuid.uuid4().hex[:12]
+                message = {"v": 1, "id": msg_id, "type": kind}
+                if kind == "set_state":
+                    message["state"] = requested_state
+                wire = (json.dumps(message, separators=(",", ":")) + "\n").encode("ascii")
+                started = time.monotonic()
+                written = ser.write(wire)
+                if written != len(wire):
+                    raise RuntimeError(f"Partial USB write: {written}/{len(wire)} bytes")
+            self.log("HELLO TX" if kind == "hello" else "STATE TX", msg_id if kind == "hello" else f"id={msg_id} state={requested_state}")
+            deadline = started + timeout
+            rx = bytearray()
+            while not cancel.is_set() and time.monotonic() < deadline:
+                data = ser.read(128)
+                if not data:
+                    continue
+                rx.extend(data)
+                if len(rx) > 2048:
+                    rx.clear()
+                    raise RuntimeError("Serial response exceeded the line buffer")
+                while b"\n" in rx:
+                    raw, _, remainder = rx.partition(b"\n")
+                    rx = bytearray(remainder)
+                    try:
+                        response = json.loads(raw.rstrip(b"\r").decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        continue
+                    if not isinstance(response, dict) or response.get("id") != msg_id:
+                        continue
+                    if response.get("v") != 1 or response.get("type") != "ack":
+                        raise RuntimeError("Invalid ACK for USB request")
+                    if kind == "hello":
+                        if response.get("device") != "tinyPhos":
+                            raise RuntimeError("Hello ACK did not identify tinyPhos")
+                    elif response.get("state") != requested_state:
+                        raise RuntimeError("ACK state does not match the requested state")
+                    latency = round((time.monotonic() - started) * 1000.0, 2)
+                    with self.lock:
+                        if generation != self.generation or self.ser is not ser or cancel.is_set():
+                            return
+                        self.ack_latency_ms = latency
+                        if kind == "hello":
+                            self.firmware = str(response.get("firmware") or "")
+                            self.state = "CONNECTED"
+                        else:
+                            self.last_confirmed_state = requested_state
+                            self.last_command_result = f"CONFIRMED {requested_state}"
+                        self.request_pending = False
+                        self.pending_state = None
+                        self.active_event = None
+                        self.active_cancel = None
+                    self.log("ACK RX", f"id={msg_id}" + (f" state={requested_state}" if kind == "set_state" else f" firmware={self.firmware}"))
+                    self.log("LATENCY", f"{latency:.2f} ms")
+                    if kind == "hello" and self.lifecycle:
+                        self.lifecycle.on_bridge_ready()
+                    event.set()
+                    return
+            if cancel.is_set():
+                return
+            with self.lock:
+                if generation == self.generation and self.ser is ser:
+                    if kind == "hello":
+                        self.state = "TIMEOUT"
+                        self.last_error = f"No matching hello ACK within {timeout}s"
+                    else:
+                        self.last_command_result = f"TIMEOUT set_state {requested_state} after {timeout}s"
+                    self.request_pending = False
+                    self.pending_state = None
+                    self.active_event = None
+                    self.active_cancel = None
+            self.log("TIMEOUT", f"{kind} after {timeout}s")
+            event.set()
+        except (SerialException, OSError, RuntimeError) as exc:
+            with self.lock:
+                if generation == self.generation and self.ser is ser and not cancel.is_set():
+                    self.last_error = str(exc)
+                    if kind == "hello":
+                        self.state = "ERROR"
+                    else:
+                        self.last_command_result = f"ERROR {exc}"
+                    self.request_pending = False
+                    self.pending_state = None
+                    self.active_event = None
+                    self.active_cancel = None
+            if not cancel.is_set():
+                self.log("ERROR", str(exc))
+            event.set()
+
+    def disconnect(self):
+        with self.lock:
+            self.generation += 1
+            cancel, event = self.active_cancel, self.active_event
+            was_pending_state = self.pending_state
+            ser, self.ser = self.ser, None
+            port, self.port = self.port, ""
+            self.state = "DISCONNECTED"
+            self.firmware = ""
+            self.ack_latency_ms = None
+            self.last_error = ""
+            self.request_pending = False
+            self.pending_state = None
+            self.active_event = self.active_cancel = None
+            if was_pending_state:
+                self.last_command_result = f"CANCELLED {was_pending_state}"
+        if cancel:
+            cancel.set()
+        if event:
+            event.set()
+        if ser:
+            try:
+                ser.close()
+            except Exception as exc:
+                self.log("ERROR", f"Error closing serial port: {exc}")
+        self.log("DISCONNECTION", f"Port closed: {port}" if port else "Disconnected")
+        if self.lifecycle:
+            self.lifecycle.on_bridge_disconnected()
+        return {"ok": True, "state": "DISCONNECTED"}
+
+
+bridge = DeviceBridge()
+lifecycle = AgentLifecycleManager(
+    send_state=lambda state, timeout: bridge.set_state(state, timeout, lifecycle=True),
+    is_connected=bridge.is_connected,
+    get_timeout=bridge.get_timeout,
+    mode_config_path=default_mode_config_path(),
+)
+bridge.lifecycle = lifecycle
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "tinyPhosLifecycle/1.0"
+
+    def log_message(self, fmt, *args):
+        return
+
+    def _json(self, code, payload):
+        data = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _guard(self, app=False):
+        host = self.headers.get("Host", "").split(":", 1)[0]
+        if host not in ("127.0.0.1", "localhost"):
+            self._json(403, {"error": "loopback host required"})
+            return False
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc not in ("127.0.0.1:8765", "localhost:8765"):
+            self._json(403, {"error": "cross-origin request rejected"})
+            return False
+        if app and self.headers.get("X-TinyPhos-Token") != bridge.token:
+            self._json(403, {"error": "local token required"})
+            return False
+        return True
+
+    def do_GET(self):
+        if self.path == "/":
+            body = (ROOT / "dashboard" / "index.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if not self._guard(): return
+        if self.path == "/health":
+            self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid()})
+        elif self.path == "/api/v1/session": self._json(200, {"token": bridge.token})
+        elif self.path == "/api/v1/devices": self._json(200, {"devices": bridge.ports()})
+        elif self.path == "/api/v1/status": self._json(200, bridge.status())
+        else: self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self._guard(app=True): return
+        try:
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                self._json(415, {"error": "application/json required"})
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > MAX_BODY:
+                self._json(413, {"error": "request too large"})
+                return
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict): raise ValueError("JSON object required")
+            if self.path == "/api/v1/events":
+                event = normalize_claude_event(body)
+                lifecycle.ingest(event)
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            if self.path == "/api/v1/events/test":
+                if body:
+                    raise ValueError("test event endpoint does not accept a payload")
+                event_id = "dashboard-" + uuid.uuid4().hex
+                event = normalize_claude_event({
+                    "source": "claude-code", "session_id": "dashboard-test",
+                    "event": "UserPromptSubmit", "event_id": event_id,
+                })
+                lifecycle.ingest(event, diagnostic=True)
+                result = lifecycle.wait_for_event(event_id, bridge.get_timeout() + 1.0)
+                if result is None:
+                    result = {"event_received": "UserPromptSubmit", "desired_state": None,
+                              "command_sent": None, "ack_received": False,
+                              "ignored_reason": "Lifecycle result expired"}
+                result.pop("complete", None)
+                self._json(200, result)
+                return
+            if self.path == "/api/v1/lifecycle/config":
+                if set(body) != {"mode"}:
+                    raise ValueError("exactly one field, mode, is required")
+                result = lifecycle.configure(body["mode"])
+                self._json(200, result)
+                return
+            if self.path == "/api/v1/connect": result = bridge.connect(body.get("port", ""), body.get("timeout_seconds"))
+            elif self.path == "/api/v1/disconnect": result = bridge.disconnect()
+            elif self.path == "/api/v1/hello": result = bridge.hello(body.get("timeout_seconds"))
+            elif self.path == "/api/v1/config": result = bridge.set_timeout(body.get("timeout_seconds"))
+            elif self.path == "/api/v1/state":
+                if lifecycle.status()["mode"] != "MANUAL":
+                    self._json(409, {"error": "Manual state control is disabled in CLAUDE_CODE mode"})
+                    return
+                result = bridge.set_state(body.get("state"), body.get("timeout_seconds"))
+                lifecycle.note_manual_confirmation(result["state"])
+            else:
+                self._json(404, {"error": "not found"})
+                return
+            self._json(202 if result.get("state") == "HANDSHAKING" else 200, result)
+        except TimeoutError as exc:
+            self._json(504, {"error": str(exc)})
+        except OSError:
+            self._json(500, {"error": "Could not save local mode preference"})
+        except RequestCancelled as exc:
+            self._json(409, {"error": str(exc)})
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._json(400, {"error": str(exc) or "invalid JSON"})
+        except RuntimeError as exc:
+            self._json(409, {"error": str(exc)})
+
+
+def main():
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server.daemon_threads = True
+    print(f"tinyPhos dashboard: http://{HOST}:{PORT}", flush=True)
+    if os.environ.get("TINYPHOS_OPEN_BROWSER", "1") == "1":
+        threading.Timer(0.5, lambda: webbrowser.open(f"http://{HOST}:{PORT}")).start()
+    try:
+        server.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        bridge.disconnect()
+        lifecycle.close()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

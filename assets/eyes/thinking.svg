@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-labelledby="title desc">
+  <title id="title">Thinking tinyPhos eyes</title>
+  <desc id="desc">The tinyPhos Classic eye style showing the Thinking expression on a black display.</desc>
+  <rect width="320" height="240" fill="#000000"/>
+  <ellipse cx="98" cy="120" rx="52" ry="66" fill="#AD80F5"/>
+  <circle cx="103" cy="102" r="20" fill="#000000"/>
+  <circle cx="97" cy="96" r="5" fill="#FFFFFF"/>
+  <ellipse cx="222" cy="120" rx="52" ry="66" fill="#AD80F5"/>
+  <circle cx="227" cy="102" r="20" fill="#000000"/>
+  <circle cx="221" cy="96" r="5" fill="#FFFFFF"/>
+</svg>

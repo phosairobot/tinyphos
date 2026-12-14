@@ -1,0 +1,333 @@
+import json
+import queue
+import threading
+import time
+import unittest
+import io
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import bridge
+
+
+class FakeSerial:
+    instances = []
+
+    def __init__(self, respond=True, ack_delay=0.0, wrong_id=False, wrong_state=False):
+        self.is_open = True
+        self.respond = respond
+        self.ack_delay = ack_delay
+        self.wrong_id = wrong_id
+        self.wrong_state = wrong_state
+        self.rx = queue.Queue()
+        self.writes = []
+        FakeSerial.instances.append(self)
+
+    def reset_input_buffer(self): pass
+
+    def write(self, data):
+        self.writes.append(data)
+        request = json.loads(data)
+        if self.respond:
+            reply = {"v": 1, "id": "wrong-id" if self.wrong_id else request["id"],
+                     "type": "ack", "device": "tinyPhos", "firmware": "0.5.0-lifecycle"}
+            if request["type"] == "set_state":
+                reply["state"] = "IDLE" if self.wrong_state else request.get("state")
+            payload = (json.dumps(reply, separators=(",", ":")) + "\n").encode()
+            if self.ack_delay:
+                timer = threading.Timer(self.ack_delay, self.rx.put, args=(payload,))
+                timer.daemon = True
+                timer.start()
+            else:
+                self.rx.put(payload)
+        return len(data)
+
+    def read(self, size):
+        if not self.is_open: raise bridge.SerialException("port closed")
+        try: return self.rx.get(timeout=.01)
+        except queue.Empty: return b""
+
+    def close(self): self.is_open = False
+
+
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        FakeSerial.instances.clear()
+        self.device = None
+        self.bridge = bridge.DeviceBridge()
+        self.port = SimpleNamespace(device="PORT-WIO-01", description="Wio Terminal", hwid="test")
+        port_record = {"device": self.port.device, "description": self.port.description, "hwid": self.port.hwid,
+                       "vid": None, "pid": None}
+        self.ports_patch = patch.object(bridge, "enumerate_ports", return_value=[port_record])
+        self.serial_patch = patch.object(bridge, "Serial", side_effect=self.make_device)
+        self.settle_patch = patch.object(bridge, "SETTLE_SECONDS", .02, create=True)
+        self.ports_patch.start(); self.serial_patch.start(); self.settle_patch.start()
+
+    def make_device(self, **kwargs):
+        self.device = FakeSerial()
+        return self.device
+
+    def tearDown(self):
+        self.bridge.disconnect()
+        self.ports_patch.stop(); self.serial_patch.stop(); self.settle_patch.stop()
+
+    def wait_for(self, predicate, timeout=1.5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate(): return True
+            time.sleep(.005)
+        return predicate()
+
+    def connect(self):
+        self.bridge.connect(self.port.device, 1)
+        self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
+
+    def test_auto_selection_uses_serial_metadata_not_mac_port_names(self):
+        self.bridge.connect(timeout_seconds=1)
+        self.assertEqual(self.bridge.status()["port"], self.port.device)
+        self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
+        self.assertTrue(self.wait_for(lambda: self.bridge.state in ("CONNECTED", "TIMEOUT", "ERROR")))
+        self.assertEqual(self.bridge.state, "CONNECTED")
+
+    def test_connect_hello_and_idle_link_has_no_automatic_traffic(self):
+        self.connect()
+        self.assertEqual(self.bridge.firmware, "0.5.0-lifecycle")
+        self.assertEqual(len(self.device.writes), 1)
+        self.assertEqual(json.loads(self.device.writes[0])["type"], "hello")
+        time.sleep(.25)
+        self.assertEqual(len(self.device.writes), 1)
+
+    def test_state_ack_confirms_only_matching_requested_state(self):
+        self.connect()
+        result = self.bridge.set_state("THINKING", 1)
+        self.assertEqual(result["state"], "THINKING")
+        self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
+        self.assertEqual(self.bridge.status()["last_command_result"], "CONFIRMED THINKING")
+        command = json.loads(self.device.writes[-1])
+        self.assertEqual(command["type"], "set_state")
+        self.assertEqual(command["state"], "THINKING")
+        self.assertTrue(self.device.writes[-1].endswith(b"\n"))
+
+    def test_invalid_state_is_rejected_without_serial_write(self):
+        self.connect()
+        before = len(self.device.writes)
+        with self.assertRaisesRegex(ValueError, "defined AgentState"):
+            self.bridge.set_state("PURPLE", 1)
+        self.assertEqual(len(self.device.writes), before)
+
+    def test_state_mismatch_or_wrong_id_never_confirms(self):
+        self.connect()
+        self.device.wrong_state = True
+        with self.assertRaisesRegex(RuntimeError, "does not match"):
+            self.bridge.set_state("WORKING", 1)
+        self.assertIsNone(self.bridge.status()["last_confirmed_state"])
+        self.device.wrong_state = False
+        self.device.wrong_id = True
+        with self.assertRaises(TimeoutError):
+            self.bridge.set_state("IDLE", 1)
+        self.assertIsNone(self.bridge.status()["last_confirmed_state"])
+
+    def test_state_timeout_does_not_retry_or_close_port(self):
+        self.connect()
+        self.device.respond = False
+        with self.assertRaises(TimeoutError):
+            self.bridge.set_state("ERROR", 1)
+        count = len(self.device.writes)
+        self.assertTrue(self.device.is_open)
+        self.assertEqual(self.bridge.status()["last_command_result"], "TIMEOUT set_state ERROR after 1s")
+        time.sleep(.15)
+        self.assertEqual(len(self.device.writes), count)
+
+    def test_waiter_timeout_clears_pending_and_keeps_connected_port(self):
+        self.connect()
+        with patch.object(self.bridge, "_start_worker", return_value=None):
+            with self.assertRaises(TimeoutError):
+                self.bridge.set_state("WAITING_USER", 1)
+        status = self.bridge.status()
+        self.assertFalse(status["request_pending"])
+        self.assertIsNone(status["pending_state"])
+        self.assertEqual(status["last_command_result"], "TIMEOUT set_state WAITING_USER after 1s")
+        self.assertEqual(status["state"], "CONNECTED")
+        self.assertTrue(self.device.is_open)
+
+    def test_only_one_state_request_can_be_pending(self):
+        self.connect()
+        self.device.ack_delay = .25
+        result = []
+        worker = threading.Thread(target=lambda: result.append(self.bridge.set_state("WORKING", 1)), daemon=True)
+        worker.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["request_pending"]))
+        with self.assertRaisesRegex(RuntimeError, "already pending"):
+            self.bridge.set_state("THINKING", 1)
+        worker.join(timeout=1.5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.bridge.status()["last_confirmed_state"], "WORKING")
+        self.assertEqual(len([json.loads(row)["type"] for row in self.device.writes if json.loads(row)["type"] == "set_state"]), 1)
+
+    def test_disconnect_cancels_pending_state_and_closes_port(self):
+        self.connect()
+        self.device.respond = False
+        result = []
+        def send_state():
+            try: self.bridge.set_state("WAITING_USER", 10)
+            except Exception as exc: result.append(exc)
+        worker = threading.Thread(target=send_state, daemon=True)
+        worker.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["request_pending"]))
+        self.bridge.disconnect()
+        worker.join(timeout=.5)
+        self.assertFalse(worker.is_alive())
+        self.assertIsInstance(result[0], bridge.RequestCancelled)
+        self.assertFalse(self.device.is_open)
+        self.assertEqual(self.bridge.state, "DISCONNECTED")
+
+    def test_consecutive_states_are_acknowledged_and_manual_hello_uses_same_port(self):
+        self.connect()
+        self.bridge.set_state("IDLE", 1)
+        self.bridge.set_state("SUCCESS", 1)
+        self.assertEqual(self.bridge.status()["last_confirmed_state"], "SUCCESS")
+        port_instances = len(FakeSerial.instances)
+        self.bridge.hello(1)
+        self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
+        self.assertEqual(len(FakeSerial.instances), port_instances)
+
+    def test_no_device_and_timeout_limits(self):
+        with self.assertRaisesRegex(ValueError, "1 to 30"):
+            self.bridge.set_timeout(31)
+        with patch.object(bridge, "enumerate_ports", return_value=[]):
+            with self.assertRaisesRegex(RuntimeError, "No serial ports"):
+                self.bridge.connect()
+
+    def test_rest_state_route_waits_for_device_ack(self):
+        class ManualLifecycle:
+            @staticmethod
+            def status(): return {"mode": "MANUAL"}
+            @staticmethod
+            def note_manual_confirmation(state): pass
+        with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", ManualLifecycle):
+            self.bridge.connect(self.port.device, 1)
+            self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
+            def invoke(payload):
+                handler = bridge.Handler.__new__(bridge.Handler)
+                encoded = json.dumps(payload).encode()
+                handler.headers = {"Content-Type":"application/json", "Content-Length":str(len(encoded))}
+                handler.path = "/api/v1/state"
+                handler.rfile = io.BytesIO(encoded)
+                handler.wfile = io.BytesIO()
+                handler._guard = lambda app=False: True
+                handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+                handler.send_header = lambda *args: None
+                handler.end_headers = lambda: None
+                handler.do_POST()
+                return handler.response_code, json.loads(handler.wfile.getvalue())
+            code, body = invoke({"state":"WORKING","timeout_seconds":1})
+            self.assertEqual(code, 200)
+            self.assertEqual(body["result"], "CONFIRMED WORKING")
+            before = len(self.device.writes)
+            code, body = invoke({"state":"PURPLE"})
+            self.assertEqual(code, 400)
+            self.assertIn("defined AgentState", body["error"])
+            self.assertEqual(len(self.device.writes), before)
+            self.bridge.disconnect()
+
+    def test_rest_claude_event_is_accepted_without_usb_wait(self):
+        class FakeLifecycle:
+            def __init__(self): self.events = []
+            def ingest(self, event): self.events.append(event); return True
+            def status(self): return {"mode": "MANUAL"}
+        manager = FakeLifecycle()
+        def invoke(payload):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            encoded = json.dumps(payload).encode()
+            handler.headers = {"Content-Type":"application/json", "Content-Length":str(len(encoded))}
+            handler.path = "/api/v1/events"
+            handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+            handler._guard = lambda app=False: True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+            handler.do_POST()
+            return handler.response_code, handler.wfile.getvalue()
+        payload = {"source":"claude-code", "session_id":"cc-opaque", "event":"PermissionRequest", "event_id":"e1"}
+        with patch.object(bridge, "lifecycle", manager), patch.object(bridge, "bridge", self.bridge), \
+             patch.object(self.bridge, "set_state", side_effect=AssertionError("HTTP must not wait for USB")):
+            started = time.monotonic()
+            code, body = invoke(payload)
+            self.assertLess(time.monotonic() - started, .05)
+            self.assertEqual(code, 204)
+            self.assertEqual(body, b"")
+            self.assertEqual(manager.events[0].kind, "permission_waiting")
+            code, _ = invoke({**payload, "prompt":"sensitive"})
+            self.assertEqual(code, 400)
+            self.assertEqual(len(manager.events), 1)
+
+    def test_dashboard_claude_event_uses_lifecycle_dispatch_and_reports_ack(self):
+        manager = bridge.AgentLifecycleManager(
+            self.bridge.set_state, self.bridge.is_connected, self.bridge.get_timeout)
+        self.addCleanup(manager.close)
+        self.bridge.lifecycle = manager
+        manager.configure("CLAUDE_CODE")
+        self.bridge.connect(self.port.device, 1)
+        self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
+        self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == "OFFLINE"))
+        with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", manager):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            encoded = b"{}"
+            handler.headers = {"Content-Type":"application/json", "Content-Length":str(len(encoded))}
+            handler.path = "/api/v1/events/test"
+            handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+            handler._guard = lambda app=False: True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+            handler.do_POST()
+        self.assertEqual(handler.response_code, 200)
+        result = json.loads(handler.wfile.getvalue())
+        self.assertEqual(result["event_received"], "UserPromptSubmit")
+        self.assertEqual(result["desired_state"], "THINKING")
+        self.assertEqual(result["command_sent"], "THINKING")
+        self.assertTrue(result["ack_received"])
+        self.assertIsNone(result["ignored_reason"])
+        self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
+
+    def test_lifecycle_mode_endpoint_accepts_one_backend_mode(self):
+        class FakeLifecycle:
+            def __init__(self): self.mode = "MANUAL"
+            def configure(self, mode): self.mode = mode; return {"mode": mode}
+            def status(self): return {"mode": self.mode}
+        manager = FakeLifecycle()
+        def invoke(payload):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            encoded = json.dumps(payload).encode()
+            handler.headers = {"Content-Type":"application/json", "Content-Length":str(len(encoded))}
+            handler.path = "/api/v1/lifecycle/config"
+            handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+            handler._guard = lambda app=False: True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+            handler.do_POST()
+            return handler.response_code, json.loads(handler.wfile.getvalue())
+        with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", manager):
+            code, result = invoke({"mode":"CLAUDE_CODE"})
+            self.assertEqual(code, 200)
+            self.assertEqual(result["mode"], "CLAUDE_CODE")
+            self.assertEqual(manager.mode, "CLAUDE_CODE")
+            code, error = invoke({"mode":"MANUAL", "enabled":False})
+            self.assertEqual(code, 400)
+            self.assertIn("exactly one field", error["error"])
+
+    def test_application_rest_api_requires_loopback_and_local_token(self):
+        handler = bridge.Handler.__new__(bridge.Handler)
+        handler.headers = {"Host":"127.0.0.1:8765"}
+        handler.wfile = io.BytesIO()
+        handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+        handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+        with patch.object(bridge, "bridge", self.bridge):
+            self.assertFalse(handler._guard(app=True))
+            self.assertEqual(handler.response_code, 403)
+            handler.headers["X-TinyPhos-Token"] = self.bridge.token
+            self.assertTrue(handler._guard(app=True))
+            handler.headers["Host"] = "evil.example"
+            self.assertFalse(handler._guard(app=False))
+            self.assertEqual(handler.response_code, 403)
+
+
+if __name__ == "__main__": unittest.main()

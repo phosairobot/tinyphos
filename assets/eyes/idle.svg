@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-labelledby="title desc">
+  <title id="title">Idle tinyPhos eyes</title>
+  <desc id="desc">The tinyPhos Classic eye style showing the Idle expression on a black display.</desc>
+  <rect width="320" height="240" fill="#000000"/>
+  <ellipse cx="98" cy="120" rx="52" ry="66" fill="#30CCE9"/>
+  <circle cx="98" cy="120" r="20" fill="#000000"/>
+  <circle cx="92" cy="114" r="5" fill="#FFFFFF"/>
+  <ellipse cx="222" cy="120" rx="52" ry="66" fill="#30CCE9"/>
+  <circle cx="222" cy="120" r="20" fill="#000000"/>
+  <circle cx="216" cy="114" r="5" fill="#FFFFFF"/>
+</svg>

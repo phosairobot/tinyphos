@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc" preserveAspectRatio="xMidYMid meet">
+  <title id="title">tinyPhos — Your AI coding companion, brought to life.</title>
+  <desc id="desc">A dark, rounded banner with two expressive cyan eyes and the tinyPhos name.</desc>
+  <rect width="1200" height="360" rx="36" fill="#080B12"/>
+  <circle cx="1030" cy="180" r="122" fill="#121A29"/>
+  <ellipse cx="980" cy="180" rx="52" ry="72" fill="#30CCE9"/>
+  <ellipse cx="1080" cy="180" rx="52" ry="72" fill="#AD80F5"/>
+  <circle cx="990" cy="184" r="25" fill="#000000"/>
+  <circle cx="1090" cy="184" r="25" fill="#000000"/>
+  <circle cx="982" cy="176" r="7" fill="#FFFFFF"/>
+  <circle cx="1082" cy="176" r="7" fill="#FFFFFF"/>
+  <text x="72" y="160" fill="#F2F5FA" font-family="Arial, Helvetica, sans-serif" font-size="92" font-weight="700" letter-spacing="-3">tinyPhos</text>
+  <text x="78" y="222" fill="#B8C2D3" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="400">Your AI coding companion, brought to life.</text>
+  <path d="M78 270h168" stroke="#30CCE9" stroke-width="6" stroke-linecap="round"/>
+</svg>

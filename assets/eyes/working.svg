@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-labelledby="title desc">
+  <title id="title">Working tinyPhos eyes</title>
+  <desc id="desc">The tinyPhos Classic eye style showing the Working expression on a black display.</desc>
+  <rect width="320" height="240" fill="#000000"/>
+  <ellipse cx="98" cy="120" rx="51" ry="54" fill="#4089FA"/>
+  <circle cx="98" cy="126" r="20" fill="#000000"/>
+  <circle cx="92" cy="120" r="5" fill="#FFFFFF"/>
+  <rect x="47" y="66" width="102" height="9" fill="#000000"/>
+  <ellipse cx="222" cy="120" rx="51" ry="54" fill="#4089FA"/>
+  <circle cx="222" cy="126" r="20" fill="#000000"/>
+  <circle cx="216" cy="120" r="5" fill="#FFFFFF"/>
+  <rect x="171" y="66" width="102" height="9" fill="#000000"/>
+</svg>

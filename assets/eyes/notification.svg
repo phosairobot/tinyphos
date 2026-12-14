@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-labelledby="title desc">
+  <title id="title">Notification tinyPhos eyes</title>
+  <desc id="desc">The tinyPhos Classic eye style showing the Notification expression on a black display.</desc>
+  <rect width="320" height="240" fill="#000000"/>
+  <ellipse cx="98" cy="120" rx="53" ry="86" fill="#F08C38"/>
+  <circle cx="98" cy="120" r="12" fill="#000000"/>
+  <circle cx="94" cy="116" r="3" fill="#FFFFFF"/>
+  <circle cx="98" cy="177" r="3" fill="#000000"/>
+  <ellipse cx="222" cy="120" rx="53" ry="86" fill="#F08C38"/>
+  <circle cx="222" cy="120" r="12" fill="#000000"/>
+  <circle cx="218" cy="116" r="3" fill="#FFFFFF"/>
+  <circle cx="222" cy="177" r="3" fill="#000000"/>
+</svg>

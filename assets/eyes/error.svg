@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-labelledby="title desc">
+  <title id="title">Error tinyPhos eyes</title>
+  <desc id="desc">The tinyPhos Classic eye style showing the Error expression on a black display.</desc>
+  <rect width="320" height="240" fill="#000000"/>
+  <ellipse cx="98" cy="120" rx="51" ry="57" fill="#F04B55"/>
+  <circle cx="98" cy="120" r="20" fill="#000000"/>
+  <circle cx="92" cy="114" r="5" fill="#FFFFFF"/>
+  <ellipse cx="222" cy="120" rx="51" ry="57" fill="#F04B55"/>
+  <circle cx="222" cy="120" r="20" fill="#000000"/>
+  <circle cx="216" cy="114" r="5" fill="#FFFFFF"/>
+  <path d="M 133 63 L 151 63 L 151 81 Z" fill="#000000"/>
+  <path d="M 169 63 L 187 63 L 169 81 Z" fill="#000000"/>
+</svg>

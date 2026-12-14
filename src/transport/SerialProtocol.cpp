@@ -1,0 +1,142 @@
+#include "SerialProtocol.h"
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+struct Parser {
+  const char* text; size_t length; size_t pos;
+  void ws() { while (pos<length && (text[pos]==' '||text[pos]=='\t'||text[pos]=='\r'||text[pos]=='\n')) ++pos; }
+  bool string(char* out,size_t cap,bool* truncated=nullptr) {
+    if (truncated) *truncated=false;
+    if (pos>=length || text[pos++]!='"') return false;
+    size_t used=0;
+    while (pos<length) {
+      unsigned char c=static_cast<unsigned char>(text[pos++]);
+      if (c=='"') {
+        if (out && cap) {
+          out[used<cap?used:cap-1]='\0';
+          if (truncated ? (!*truncated && strlen(out)!=used) : strlen(out)!=used) return false;
+        }
+        return true;
+      }
+      if (c<0x20) return false;
+      if (c=='\\') {
+        if (pos>=length) return false;
+        const char esc=text[pos++];
+        switch (esc) {
+          case '"': c='"'; break; case '\\': c='\\'; break; case '/': c='/'; break;
+          case 'b': c='\b'; break; case 'f': c='\f'; break; case 'n': c='\n'; break;
+          case 'r': c='\r'; break; case 't': c='\t'; break;
+          case 'u': {
+            if (length-pos<4) return false;
+            unsigned code=0;
+            for (unsigned j=0;j<4;j++) {
+              const char h=text[pos++]; code<<=4;
+              if (h>='0'&&h<='9') code+=h-'0';
+              else if (h>='a'&&h<='f') code+=h-'a'+10;
+              else if (h>='A'&&h<='F') code+=h-'A'+10;
+              else return false;
+            }
+            c=code<=0x7f?static_cast<unsigned char>(code):'?';
+            break;
+          }
+          default: return false;
+        }
+      }
+      if (out) {
+        if (!cap) return false;
+        if (used+1>=cap) {
+          if (!truncated) return false;
+          *truncated=true;
+        } else out[used]=static_cast<char>(c);
+      }
+      ++used;
+    }
+    return false;
+  }
+  bool compound(unsigned depth) {
+    if (depth>6 || pos>=length) return false;
+    const char open=text[pos++], close=open=='{'?'}':']';
+    if (open!='{' && open!='[') return false;
+    ws(); if (pos<length && text[pos]==close) { ++pos; return true; }
+    for (;;) {
+      if (open=='{') { if (!string(nullptr,0)) return false; ws(); if (pos>=length||text[pos++]!=':') return false; ws(); }
+      if (!value(depth+1)) return false;
+      ws(); if (pos>=length) return false;
+      if (text[pos]==close) { ++pos; return true; }
+      if (text[pos++]!=',') return false;
+      ws();
+    }
+  }
+  bool value(unsigned depth,char* scalar=nullptr,size_t cap=0,bool* isString=nullptr) {
+    ws(); if (pos>=length) return false;
+    if (isString) *isString=false;
+    if (text[pos]=='"') {
+      if (isString) *isString=true;
+      return string(scalar,cap);
+    }
+    if (text[pos]=='{'||text[pos]=='[') return compound(depth);
+    const size_t start=pos;
+    while (pos<length && text[pos]!=',' && text[pos]!=']' && text[pos]!='}' && text[pos]!=' ' && text[pos]!='\t' && text[pos]!='\r' && text[pos]!='\n') ++pos;
+    if (start==pos) return false;
+    const size_t n=pos-start;
+    bool valid=(n==4 && memcmp(text+start,"true",4)==0) || (n==5 && memcmp(text+start,"false",5)==0) || (n==4 && memcmp(text+start,"null",4)==0);
+    if (!valid) {
+      size_t j=start;
+      if (text[j]=='-') ++j;
+      if (j>=pos) return false;
+      if (text[j]=='0') { ++j; if (j<pos&&text[j]>='0'&&text[j]<='9') return false; }
+      else if (text[j]>='1'&&text[j]<='9') while (j<pos&&text[j]>='0'&&text[j]<='9') ++j;
+      else return false;
+      if (j<pos && text[j]=='.') { ++j; const size_t before=j; while (j<pos&&text[j]>='0'&&text[j]<='9') ++j; if (before==j) return false; }
+      if (j<pos && (text[j]=='e'||text[j]=='E')) { ++j; if (j<pos&&(text[j]=='+'||text[j]=='-')) ++j; const size_t before=j; while(j<pos&&text[j]>='0'&&text[j]<='9') ++j; if(before==j) return false; }
+      valid=j==pos;
+    }
+    if (!valid) return false;
+    if (scalar) { if (n>=cap) return false; memcpy(scalar,text+start,n); scalar[n]='\0'; }
+    return true;
+  }
+};
+}
+
+bool serialProtocolSafeId(const char* id) {
+  if (!id || !*id) return false;
+  for (const char* p=id;*p;p++) {
+    const char c=*p;
+    if (!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.')) return false;
+  }
+  return true;
+}
+
+bool serialProtocolParse(const char* json,size_t length,SerialProtocolMessage& out) {
+  memset(&out,0,sizeof(out)); out.version=-1;
+  Parser p={json,length,0}; p.ws(); if (p.pos>=p.length||p.text[p.pos++]!='{') return false;
+  bool haveId=false,haveType=false,haveVersion=false,haveState=false;
+  p.ws(); if (p.pos<p.length&&p.text[p.pos]=='}') return false;
+  for (;;) {
+    char key[24]; if (!p.string(key,sizeof(key))) return false;
+    p.ws(); if (p.pos>=p.length||p.text[p.pos++]!=':') return false; p.ws();
+    if (!strcmp(key,"id") || !strcmp(key,"type") || !strcmp(key,"state")) {
+      const bool isId=!strcmp(key,"id"), isType=!strcmp(key,"type");
+      bool& present=isId?haveId:(isType?haveType:haveState);
+      char* dest=isId?out.id:(isType?out.type:out.state);
+      const size_t cap=isId?sizeof(out.id):(isType?sizeof(out.type):sizeof(out.state));
+      bool truncated=false;
+      if (present || !p.string(dest,cap,!isId&&!isType?&truncated:nullptr)) return false;
+      present=true;
+      if (!isId && !isType) out.hasState=true;
+    } else if (!strcmp(key,"v")) {
+      char number[16]; bool isString=false;
+      if (haveVersion || !p.value(0,number,sizeof(number),&isString) || isString) return false;
+      char* end=nullptr; const long v=strtol(number,&end,10);
+      if (end==number || *end!='\0' || v<0 || v>32767) return false;
+      out.version=static_cast<int>(v); haveVersion=true;
+    } else if (!p.value(0)) return false;
+    p.ws(); if (p.pos>=p.length) return false;
+    if (p.text[p.pos]=='}') { ++p.pos; break; }
+    if (p.text[p.pos++]!=',') return false;
+    p.ws();
+  }
+  p.ws();
+  return p.pos==p.length && haveId && haveType && haveVersion && serialProtocolSafeId(out.id);
+}

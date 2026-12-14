@@ -1,0 +1,205 @@
+#include "SerialTransport.h"
+#include "AppConfig.h"
+#include <stdio.h>
+#include <string.h>
+
+namespace {
+constexpr uint32_t PartialLineTimeoutMs=2000;
+constexpr uint32_t HandshakeTimeoutMs=5000;
+constexpr uint32_t HeartbeatTimeoutMs=6500;
+}
+
+void SerialTransport::begin() {
+  Serial.begin(115200);
+  started_=true;
+  bridgeState_=BridgeState::Disconnected;
+}
+
+void SerialTransport::setStatusInfo(const char* imuState,uint32_t uptimeSeconds) {
+  if (imuState) {
+    strncpy(imuState_,imuState,sizeof(imuState_)-1);
+    imuState_[sizeof(imuState_)-1]='\0';
+  }
+  uptimeSeconds_=uptimeSeconds;
+}
+
+void SerialTransport::setRenderMetrics(float fps,uint32_t maxFrameUs,uint32_t fullScreenClears,uint32_t renders,uint32_t invalidations) {
+  fps_=fps; maxFrameUs_=maxFrameUs; fullScreenClears_=fullScreenClears;
+  renderCount_=renders; invalidationCount_=invalidations;
+}
+
+const char* SerialTransport::bridgeStateName() const {
+  switch (bridgeState_) {
+    case BridgeState::Handshaking: return "HANDSHAKING";
+    case BridgeState::Connected: return "CONNECTED";
+    default: return "DISCONNECTED";
+  }
+}
+
+void SerialTransport::update(uint32_t now) {
+  if (!started_) return;
+  size_t budget=RxBudgetPerUpdate;
+  while (budget-- && Serial.available()>0) receiveByte(static_cast<char>(Serial.read()),now);
+  if ((rxLength_ || discardingLine_) && now-lastRxAt_>=PartialLineTimeoutMs) {
+    const bool overflow=discardingLine_;
+    rxLength_=0; discardingLine_=false; ++rxErrors_;
+    ++timeoutCount_;
+    queueError("",overflow?"RX_OVERFLOW":"INCOMPLETE_LINE");
+  }
+  if (bridgeState_==BridgeState::Handshaking && pendingHeartbeat_ && now-handshakeAt_>=250) bridgeState_=BridgeState::Connected;
+  if (bridgeState_==BridgeState::Handshaking && now-handshakeAt_>=HandshakeTimeoutMs) {
+    bridgeState_=BridgeState::Disconnected;
+    ++timeoutCount_;
+  } else if (bridgeState_==BridgeState::Connected && now-lastHeartbeatAt_>=HeartbeatTimeoutMs) {
+    bridgeState_=BridgeState::Disconnected;
+    ++timeoutCount_;
+  }
+  flushTx();
+}
+
+void SerialTransport::receiveByte(char c,uint32_t now) {
+  lastRxAt_=now;
+  if (c=='\n') {
+    if (discardingLine_) { discardingLine_=false; rxLength_=0; ++rxErrors_; queueError("","RX_OVERFLOW"); }
+    else {
+      if (rxLength_ && rx_[rxLength_-1]=='\r') --rxLength_;
+      rx_[rxLength_]='\0';
+      if (rxLength_) { ++serialRxCount_; processLine(now); }
+      rxLength_=0;
+    }
+    return;
+  }
+  if (discardingLine_) return;
+  if (rxLength_>=RxCapacity-1) { discardingLine_=true; rxLength_=0; return; }
+  if (c=='\0') { discardingLine_=true; rxLength_=0; return; }
+  rx_[rxLength_++]=c;
+}
+
+void SerialTransport::processLine(uint32_t now) {
+  SerialProtocolMessage message{};
+  if (!serialProtocolParse(rx_,rxLength_,message)) {
+    ++rxErrors_; queueError("","INVALID_JSON"); return;
+  }
+  if (message.version!=1) { ++rxErrors_; queueError(message.id,"VERSION_UNSUPPORTED"); return; }
+
+  if (!strcmp(message.type,"hello")) {
+    recentCount_=recentNext_=0;
+    memset(recent_,0,sizeof(recent_));
+    remember(message.id);
+    bridgeState_=BridgeState::Handshaking; handshakeAt_=now; pendingHeartbeat_=false;
+    ++handshakeCount_;
+    queueAck(message.id);
+    return;
+  }
+  const int8_t duplicateIndex=findRecent(message.id);
+  if (duplicateIndex>=0) {
+    const RecentRequest& previous=recent_[duplicateIndex];
+    if (previous.error[0]) queueError(message.id,previous.error);
+    else if (previous.state[0]) queueStateAck(message.id,previous.state,true);
+    else queueAck(message.id,true);
+    return;
+  }
+
+  if (!strcmp(message.type,"heartbeat")) {
+    if (bridgeState_==BridgeState::Handshaking && now-handshakeAt_<=HandshakeTimeoutMs) {
+      pendingHeartbeat_=true;
+      lastHeartbeatAt_=now;
+      remember(message.id);
+      queueAck(message.id);
+    } else if (bridgeState_==BridgeState::Connected) {
+      lastHeartbeatAt_=now; remember(message.id); queueAck(message.id);
+    } else { remember(message.id,nullptr,"HANDSHAKE_REQUIRED"); queueError(message.id,"HANDSHAKE_REQUIRED"); }
+    return;
+  }
+  if (!strcmp(message.type,"get_status")) { remember(message.id); queueStatus(message.id); return; }
+  if (!strcmp(message.type,"set_state")) {
+    AgentState nextState;
+    if (!message.hasState || !AgentStateMachine::parseState(message.state,nextState)) {
+      remember(message.id,nullptr,"INVALID_STATE");
+      queueError(message.id,"INVALID_STATE");
+      return;
+    }
+    if (!stateHandler_ || !stateHandler_(nextState,stateHandlerContext_)) {
+      remember(message.id,nullptr,"STATE_HANDLER_UNAVAILABLE");
+      queueError(message.id,"STATE_HANDLER_UNAVAILABLE");
+      return;
+    }
+    const char* canonical=AgentStateMachine::stateToString(nextState);
+    remember(message.id,canonical);
+    queueStateAck(message.id,canonical);
+    return;
+  }
+  if (!strcmp(message.type,"agent_event") || !strcmp(message.type,"set_state") ||
+      !strcmp(message.type,"notify") || !strcmp(message.type,"buzz")) {
+    remember(message.id,nullptr,"NOT_IMPLEMENTED_IN_M2_1");
+    queueError(message.id,"NOT_IMPLEMENTED_IN_M2_1"); return;
+  }
+  ++rxErrors_;
+  remember(message.id,nullptr,"UNKNOWN_TYPE");
+  queueError(message.id,"UNKNOWN_TYPE");
+}
+
+int8_t SerialTransport::findRecent(const char* id) const {
+  for (uint8_t i=0;i<recentCount_;i++) if (!strcmp(recent_[i].id,id)) return static_cast<int8_t>(i);
+  return -1;
+}
+
+void SerialTransport::remember(const char* id,const char* state,const char* error) {
+  RecentRequest& entry=recent_[recentNext_];
+  strncpy(entry.id,id,sizeof(entry.id)-1); entry.id[sizeof(entry.id)-1]='\0';
+  if (state) { strncpy(entry.state,state,sizeof(entry.state)-1); entry.state[sizeof(entry.state)-1]='\0'; }
+  if (error) { strncpy(entry.error,error,sizeof(entry.error)-1); entry.error[sizeof(entry.error)-1]='\0'; }
+  recentNext_=(recentNext_+1)%8;
+  if (recentCount_<8) ++recentCount_;
+}
+
+void SerialTransport::queueAck(const char* id,bool duplicate) {
+  char out[TxMessageCapacity];
+  if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"duplicate\":true}",id);
+  else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\"}",id,AppConfig::FirmwareVersion);
+  queueText(out);
+}
+
+void SerialTransport::queueStateAck(const char* id,const char* state,bool duplicate) {
+  char out[TxMessageCapacity];
+  if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\",\"duplicate\":true}",id,state);
+  else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\"}",id,state);
+  queueText(out);
+}
+
+void SerialTransport::queueStatus(const char* id) {
+  char out[TxMessageCapacity];
+  snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"status\",\"device\":\"tinyPhos\",\"firmware\":\"%s\",\"bridge\":\"%s\",\"imu\":\"%s\",\"uptime_s\":%lu,\"rx_errors\":%lu,\"metrics\":{\"fps\":%.1f,\"max_frame_us\":%lu,\"full_screen_clears\":%lu,\"render_count\":%lu,\"render_invalidations\":%lu,\"serial_tx_count\":%lu,\"serial_rx_count\":%lu,\"handshake_count\":%lu,\"timeout_count\":%lu}}",
+    id,AppConfig::FirmwareVersion,bridgeStateName(),imuState_,static_cast<unsigned long>(uptimeSeconds_),static_cast<unsigned long>(rxErrors_),
+    static_cast<double>(fps_),static_cast<unsigned long>(maxFrameUs_),static_cast<unsigned long>(fullScreenClears_),
+    static_cast<unsigned long>(renderCount_),static_cast<unsigned long>(invalidationCount_),static_cast<unsigned long>(serialTxCount_),
+    static_cast<unsigned long>(serialRxCount_),static_cast<unsigned long>(handshakeCount_),static_cast<unsigned long>(timeoutCount_));
+  queueText(out);
+}
+
+void SerialTransport::queueError(const char* id,const char* code) {
+  char out[TxMessageCapacity];
+  snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"error\",\"code\":\"%s\"}",id,code);
+  queueText(out);
+}
+
+void SerialTransport::queueText(const char* text) {
+  if (txCount_>=TxCapacity) { ++txDrops_; return; }
+  TxMessage& message=tx_[txHead_];
+  const size_t length=strlen(text);
+  if (length>=sizeof(message.data)) { ++txDrops_; return; }
+  memcpy(message.data,text,length); message.data[length]='\n'; message.length=length+1; message.offset=0;
+  txHead_=(txHead_+1)%TxCapacity; ++txCount_;
+}
+
+void SerialTransport::flushTx() {
+  if (!Serial || !txCount_) return;
+  TxMessage& message=tx_[txTail_];
+  const int writable=Serial.availableForWrite();
+  if (writable<=0) return;
+  const size_t remaining=message.length-message.offset;
+  const size_t chunk=static_cast<size_t>(writable)<remaining?static_cast<size_t>(writable):remaining;
+  const size_t sent=Serial.write(reinterpret_cast<const uint8_t*>(message.data+message.offset),chunk);
+  message.offset+=sent;
+  if (message.offset>=message.length) { txTail_=(txTail_+1)%TxCapacity; --txCount_; ++serialTxCount_; }
+}
