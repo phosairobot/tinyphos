@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Host tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - windows-latest
+          - ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install host dependencies
+        run: python -m pip install -r host/requirements.txt
+
+      - name: Run complete host test suite, including SVG and README checks
+        run: python -m unittest discover -s host -p 'test_*.py' -v
+
+      - name: Verify source distribution and extracted setup
+        run: python scripts/build_distribution.py
+
+      - name: Run firmware host-side C++ tests
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Iinclude test/test_motion_math.cpp -o /tmp/tinyphos-motion-tests
+          /tmp/tinyphos-motion-tests
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic test/test_serial_protocol.cpp src/transport/SerialProtocol.cpp -o /tmp/tinyphos-protocol-tests
+          /tmp/tinyphos-protocol-tests
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic test/test_agent_state_machine.cpp src/agent/AgentStateMachine.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-agent-tests
+          /tmp/tinyphos-agent-tests
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/transport -Isrc/agent test/test_serial_transport.cpp src/transport/SerialTransport.cpp src/transport/SerialProtocol.cpp src/agent/AgentStateMachine.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-transport-tests
+          /tmp/tinyphos-transport-tests
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/graphics -Isrc/agent test/test_agent_display.cpp src/graphics/AgentDisplay.cpp src/agent/AgentStateMachine.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-agent-display-tests
+          /tmp/tinyphos-agent-display-tests
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/graphics test/test_eye_expressions.cpp src/graphics/EyeRenderer.cpp src/graphics/EyeExpressionController.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-eye-expression-tests
+          /tmp/tinyphos-eye-expression-tests
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks test/test_buzzer_controller.cpp src/audio/BuzzerController.cpp src/audio/SoundProfiles.cpp src/agent/AgentStateMachine.cpp -o /tmp/tinyphos-audio-tests
+          /tmp/tinyphos-audio-tests
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude test/test_button_controller.cpp src/input/ButtonController.cpp -o /tmp/tinyphos-button-tests
+          /tmp/tinyphos-button-tests
+
+  firmware-build:
+    name: PlatformIO firmware build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PlatformIO Core
+        run: python -m pip install platformio==6.2.0
+
+      - name: Build Wio Terminal firmware
+        run: pio run -e seeed_wio_terminal
