@@ -108,6 +108,16 @@ class StandaloneSetupTests(unittest.TestCase):
                         self.assertEqual(setup.install_project(), 0)
             run.assert_called_once_with("install-claude-project", path.resolve(), "--yes")
 
+    def test_codex_project_menu_passes_selected_resolved_path_to_installer(self):
+        with tempfile.TemporaryDirectory(prefix="Codex project with spaces ") as temp:
+            path = Path(temp)
+            with patch("builtins.input", return_value="1"):
+                with patch.object(setup, "choose_project_directory", return_value=path):
+                    with patch.object(setup, "confirm", return_value=True):
+                        with patch.object(setup, "run_control", return_value=0) as run:
+                            self.assertEqual(setup.codex_menu(), 0)
+            run.assert_called_once_with("install-codex-project", path.resolve())
+
     def test_project_install_cancel_does_not_call_installer(self):
         with tempfile.TemporaryDirectory(prefix="Claude project ") as temp:
             with patch.object(setup, "choose_project_directory", return_value=Path(temp)):

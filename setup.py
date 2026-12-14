@@ -315,6 +315,8 @@ def codex_menu():
     if project_required:
         project = choose_project_directory()
         if project is None: return 0
+        project = project.expanduser().resolve()
+        print(f"Selected Codex project folder: {project}")
         if not action.startswith("verify") and not confirm("Continue with this Codex project configuration?"): return 0
         return run_control(action, project)
     if action.endswith("global") and action.startswith(("install", "uninstall")):

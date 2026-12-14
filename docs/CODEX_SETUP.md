@@ -17,6 +17,8 @@ Each hook command receives one JSON object on stdin. The documented common field
 3. Start the tinyPhos Control Center and choose **CODEX** or **AUTO**.
 4. In Codex CLI, open `/hooks` and review/trust the tinyPhos hook definition. In the Desktop app, use its hook review controls if supported by that version.
 
+For project installation, Setup prints the selected folder. The installer then prints the absolute configuration path, number of tinyPhos hook entries, and whether it successfully reread and verified the written file. A failed write or failed verification returns a nonzero result and reports `Installation verified: NO`.
+
 tinyPhos does not trust or enable hooks for you, does not alter approval or sandbox settings, and does not request a permission decision. The hook returns no output, so it cannot change the Codex approval decision. Codex hooks must be enabled in the Codex installation; current official documentation says hooks are enabled by default and can be disabled with `[features].hooks = false`.
 
 ## Event coverage
