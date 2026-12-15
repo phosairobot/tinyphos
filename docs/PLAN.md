@@ -20,6 +20,8 @@
 - [x] Add host, firmware protocol/transport, joystick and renderer-preview checks.
 - [ ] Physically validate switch mapping/debounce, display legibility, async response ACKs, timeout/disconnect cancellation, old firmware, and normal eye/IMU/buzzer/lifecycle behavior on the Wio.
 
+The permission display uses mutually exclusive NORMAL/PERMISSION modes. Eye rendering pauses while animation, blink, motion, audio, buttons, and USB processing continue; selection changes redraw only the affected rows.
+
 Firmware `0.9.1-interactive-companion` and host `0.11.0-interactive-companion` are proposed for M4.2. The companion displays simulated permission requests only; no response can authorize an agent tool.
 
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)

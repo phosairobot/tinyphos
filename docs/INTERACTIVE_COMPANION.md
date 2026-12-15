@@ -36,7 +36,7 @@ Device-to-host response, emitted only after the user presses the physical center
 
 The host ACKs async permission events using the event ID. The firmware retains only one pending event ACK ID. Permission command ACKs remain separate, correlated USB transactions; the bridge reader handles both command ACKs and async events through one serial owner. Responses are one-shot and tied to the exact outstanding request and session. The host rejects unknown, duplicate, expired, canceled, and mismatched-session responses. No choice is inferred from navigation, button release, disconnect, timeout, or reboot. `Review on Computer` is a simulation choice only; no native prompt is changed.
 
-The Wio shows the agent name, a short generic description, and the three choices. Up/down moves the highlight, center confirms, and left cancels. The initial selection is always `Review on Computer`. No command, tool arguments, prompt text, paths, or output is sent to the device. While the panel covers the central eye area, gaze and motion sampling continue and the eye renderer advances behind it; the permission panel is restored after eye frames and normal display rendering resumes when it closes. Existing A/B/C button behavior is retained.
+The Wio shows the agent name, a short generic description, and the three choices. Up/down moves the highlight, center confirms, and left cancels. The initial selection is always `Review on Computer`. No command, tool arguments, prompt text, paths, or output is sent to the device. NORMAL and PERMISSION are mutually exclusive display modes: entering the permission screen clears the previous frame once, then draws the menu once; navigation redraws only the old and new selected rows. Eye drawing and agent chrome pause while the menu is visible, while gaze/IMU processing, eye expression and blink scheduling, buzzer updates, physical buttons, and USB communication continue. Leaving the menu invalidates and draws the current eye display and agent chrome once. Existing A/B/C button behavior is retained.
 
 ## Request lifecycle
 
@@ -70,7 +70,8 @@ Open the Control Center and use **Simulate Permission Request**. For dashboard-o
 - Verify old host + old firmware and new host + firmware without `permission_ui` capability retain the existing hello/state behavior.
 - Verify capability-gated request and response framing, ACK IDs, duplicate rejection, expiry, cancel, disconnect, and late-response rejection using a serial mock before attaching hardware.
 - On the Wio, verify each directional switch input and center press with debounce; confirm no choice is made without the center press.
-- Confirm the request panel does not damage header/footer identity or icon, and that eye blink, tilt, shake, IMU sampling, buzzer patterns, and lifecycle display resume correctly.
+- Confirm there is no text flicker while waiting; navigation changes only the two affected rows and leaves no remnants.
+- Confirm eye blink scheduling, tilt, shake, IMU sampling, buzzer patterns, physical buttons, and lifecycle state continue while the menu is visible; verify the current eyes, identity, and icon restore cleanly on exit.
 - Confirm timeout and cancellation affect only the simulator and never grant agent permission.
 - Verify a physical response reaches only the matching simulated request and is consumed once; check its event ACK is accepted before disconnecting.
 - Repeat with no USB host, a bridge restart, a firmware reset, two concurrent agent sessions, and a stale response.

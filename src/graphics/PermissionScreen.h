@@ -5,4 +5,5 @@
 class PermissionScreen {
  public:
   static void draw(TFT_eSPI& display,AgentIdentity agent,const char* description,uint8_t selected);
+  static void drawSelection(TFT_eSPI& display,uint8_t previous,uint8_t selected);
 };

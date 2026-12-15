@@ -12,6 +12,7 @@
 #include "../audio/BuzzerController.h"
 
 enum class DiagnosticMode : uint8_t { Normal, I2cScan, RawImu, SyntheticGaze, MotionDebug, UsbDebug };
+enum class DisplayMode : uint8_t { Normal, Permission };
 enum class ImuDiagnosticCode : uint8_t { I2cNoDevice, I2cReadFailed, WhoMismatch, InitFailed, NotInitialized, NoSamples, Ok };
 
 struct I2CProbeResult {
@@ -46,6 +47,7 @@ class TinyPhosApp {
   Gaze gaze_{};
   MotionVector rawNeutral_{0,0,0};
   DiagnosticMode mode_=DiagnosticMode::Normal;
+  DisplayMode displayMode_=DisplayMode::Normal;
   ImuDiagnosticCode imuCode_=ImuDiagnosticCode::I2cNoDevice;
   I2CBusScanResult wire1Scan_{},wireScan_{};
   TwoWire* sensorBus_=nullptr;
@@ -56,7 +58,6 @@ class TinyPhosApp {
   float fps_=0.0f;
   bool rawNeutralCaptured_=false,rawCalibrationPending_=false,motionInitialized_=false,serialScanDumped_=false;
   bool remoteProfileActive_=false;
-  bool permissionActive_=false;
   char permissionRequestId_[25]{},permissionSessionId_[25]{},permissionDescription_[65]{};
   AgentIdentity displayAgent_=AgentIdentity::TinyPhos;
   AgentIdentity permissionAgent_=AgentIdentity::TinyPhos;
@@ -82,4 +83,5 @@ class TinyPhosApp {
   bool applyAgentState(AgentState state,AgentIdentity agent);
   void closePermission(bool sendCancel);
   void drawPermissionScreen();
+  bool permissionActive() const { return displayMode_==DisplayMode::Permission; }
 };
