@@ -38,8 +38,10 @@ void TinyPhosApp::begin() {
   agentDisplay_.setState(agentState_.getState(),initialProfile.orbitColor565());
   agentDisplay_.begin(display_);
   buttons_.begin();
+  joystick_.begin();
   if (AppConfig::BuzzerEnabled) buzzer_.begin(AppConfig::BuzzerPin);
   transport_.setStateHandler(&TinyPhosApp::handleRemoteState,this);
+  transport_.setPermissionHandler(&TinyPhosApp::handlePermissionMessage,this);
   if (AppConfig::SerialTransportDiagnosticEnabled) transport_.begin();
   mode_=DiagnosticMode::Normal;
   motionInitialized_=initializeSensor();
@@ -52,10 +54,53 @@ bool TinyPhosApp::handleRemoteState(AgentState state,AgentIdentity agent,void* c
   return static_cast<TinyPhosApp*>(context)->applyAgentState(state,agent);
 }
 
+bool TinyPhosApp::handlePermissionMessage(const SerialProtocolMessage& message,void* context) {
+  return static_cast<TinyPhosApp*>(context)->onPermissionMessage(message);
+}
+
+bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
+  if (!strcmp(message.type,"permission_cancel")) {
+    if (!permissionActive_ || strcmp(permissionRequestId_,message.requestId) ||
+        strcmp(permissionSessionId_,message.sessionId)) return true;
+    closePermission(false);
+    return true;
+  }
+  if (mode_!=DiagnosticMode::Normal) return false;
+  if (permissionActive_) return false;
+  AgentIdentity agent;
+  if (!parseAgentIdentity(message.agent,agent) || agent==AgentIdentity::TinyPhos || agent==AgentIdentity::Auto) return false;
+  strncpy(permissionRequestId_,message.requestId,sizeof(permissionRequestId_)-1);
+  strncpy(permissionSessionId_,message.sessionId,sizeof(permissionSessionId_)-1);
+  strncpy(permissionDescription_,message.hasDescription?message.description:"Permission requested",sizeof(permissionDescription_)-1);
+  permissionAgent_=agent;
+  permissionSelected_=2; // Review on Computer is always the safe default.
+  permissionExpiresAt_=millis()+static_cast<uint32_t>(message.expiresInSeconds)*1000UL;
+  permissionActive_=true;
+  agentDisplay_.setAgent(permissionAgent_);
+  drawPermissionScreen();
+  return true;
+}
+
+void TinyPhosApp::closePermission(bool sendCancel) {
+  if (!permissionActive_) return;
+  if (sendCancel) transport_.sendPermissionCancel(permissionRequestId_,permissionSessionId_);
+  permissionActive_=false;
+  permissionRequestId_[0]=permissionSessionId_[0]=permissionDescription_[0]='\0';
+  eyes_.clearAndInvalidate();
+  agentDisplay_.setAgent(displayAgent_);
+  agentDisplay_.setState(agentState_.getState(),agentVisualProfile(agentState_.getState()).orbitColor565());
+  agentDisplay_.invalidate();
+}
+
+void TinyPhosApp::drawPermissionScreen() {
+  PermissionScreen::draw(display_,permissionAgent_,permissionDescription_,permissionSelected_);
+}
+
 bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent) {
   const bool changed=agentState_.setState(state);
   const bool applyProfile=shouldApplyAgentVisualProfile(changed,remoteProfileActive_);
   remoteProfileActive_=true;
+  displayAgent_=agent;
   agentDisplay_.setAgent(agent);
   agentDisplay_.setState(state,agentVisualProfile(state).orbitColor565());
   if (applyProfile) {
@@ -294,6 +339,18 @@ void TinyPhosApp::update(uint32_t now) {
     }
   }
 
+  const JoystickEvent joystickEvent=joystick_.update(now);
+  if (permissionActive_) {
+    if (joystickEvent==JoystickEvent::Up && permissionSelected_>0) { --permissionSelected_; drawPermissionScreen(); }
+    else if (joystickEvent==JoystickEvent::Down && permissionSelected_<2) { ++permissionSelected_; drawPermissionScreen(); }
+    else if (joystickEvent==JoystickEvent::Left) closePermission(true);
+    else if (joystickEvent==JoystickEvent::Press) {
+      const char* choices[]={"allow_once","deny","review_on_computer"};
+      if (transport_.sendPermissionResponse(permissionRequestId_,permissionSessionId_,choices[permissionSelected_])) closePermission(false);
+    }
+    if (permissionActive_ && static_cast<int32_t>(now-permissionExpiresAt_)>=0) closePermission(true);
+  }
+
   if (now-lastFrame_>=AppConfig::FrameIntervalMs) {
     lastFrame_=now;
     const uint32_t rendersBefore=eyes_.renderCount();
@@ -302,6 +359,7 @@ void TinyPhosApp::update(uint32_t now) {
     const uint32_t frameTimeUs=micros()-frameStartedUs;
     if (frameTimeUs>maxFrameTimeUs_) maxFrameTimeUs_=frameTimeUs;
     if (eyes_.renderCount()!=rendersBefore) ++framesSinceFps_;
+    if (permissionActive_) drawPermissionScreen();
   }
   if (now-lastFpsAt_>=1000) { fps_=framesSinceFps_*1000.0f/(now-lastFpsAt_); framesSinceFps_=0; lastFpsAt_=now; }
   if (AppConfig::SerialTransportDiagnosticEnabled) {

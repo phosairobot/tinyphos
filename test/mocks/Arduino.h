@@ -7,6 +7,11 @@
 #define WIO_KEY_B 2
 #define WIO_KEY_C 3
 #define WIO_BUZZER 12
+#define WIO_5S_UP 31
+#define WIO_5S_DOWN 34
+#define WIO_5S_LEFT 32
+#define WIO_5S_RIGHT 33
+#define WIO_5S_PRESS 35
 #define OUTPUT 1
 #define INPUT_PULLUP 2
 #define LOW 0

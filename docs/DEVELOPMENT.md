@@ -33,15 +33,17 @@ c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/grap
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/graphics test/test_eye_expressions.cpp src/graphics/EyeRenderer.cpp src/graphics/EyeExpressionController.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-eye-expression-tests && /tmp/tinyphos-eye-expression-tests
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks test/test_buzzer_controller.cpp src/audio/BuzzerController.cpp src/audio/SoundProfiles.cpp src/agent/AgentStateMachine.cpp -o /tmp/tinyphos-audio-tests && /tmp/tinyphos-audio-tests
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude test/test_button_controller.cpp src/input/ButtonController.cpp -o /tmp/tinyphos-button-tests && /tmp/tinyphos-button-tests
+c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude test/test_joystick_controller.cpp src/input/JoystickController.cpp -o /tmp/tinyphos-joystick-tests && /tmp/tinyphos-joystick-tests
 ```
 
 These host-side checks do not replace build, upload or physical validation on a Wio Terminal. The optional firmware expression preview uses the firmware renderer compiled against the lightweight display mock:
 
 ```bash
 python3 test/generate_eye_previews.py
+python3 test/generate_permission_preview.py
 ```
 
-The legacy comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). The current renderer preview, including agent names and state icons for all nine states and three styles, is [agent-display-0.9.0.png](previews/agent-display-0.9.0.png). The generator also refreshes the nine SVG display examples and banner from the firmware renderer. Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
+The legacy comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). The current renderer preview, including agent names and state icons for all nine states and three styles, is [agent-display-0.9.0.png](previews/agent-display-0.9.0.png). The permission screen preview is [interactive-companion-m4.2.png](previews/interactive-companion-m4.2.png), rendered through the firmware eye and permission-screen renderers. The eye generator also refreshes the nine SVG display examples and banner. Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
 
 ## Build and upload
 

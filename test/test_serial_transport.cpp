@@ -7,7 +7,7 @@
 #include <iostream>
 
 TestSerial Serial;
-struct Context { AgentStateMachine machine; AgentIdentity identity=AgentIdentity::TinyPhos; unsigned calls=0; };
+struct Context { AgentStateMachine machine; AgentIdentity identity=AgentIdentity::TinyPhos; unsigned calls=0; unsigned permissionCalls=0; bool permissionActive=false; char request[25]{},session[25]{}; };
 bool handleState(AgentState state,AgentIdentity identity,void* context) {
   Context* value=static_cast<Context*>(context);
   value->machine.setState(state);
@@ -15,16 +15,30 @@ bool handleState(AgentState state,AgentIdentity identity,void* context) {
   ++value->calls;
   return true;
 }
+bool handlePermission(const SerialProtocolMessage& message,void* context) {
+  Context* value=static_cast<Context*>(context);
+  if (!strcmp(message.type,"permission_cancel")) {
+    if (value->permissionActive && !strcmp(value->request,message.requestId) && !strcmp(value->session,message.sessionId))
+      value->permissionActive=false;
+    return true; // Mismatched cancels are ignored safely.
+  }
+  if (value->permissionActive) return false;
+  value->permissionActive=true; ++value->permissionCalls;
+  strncpy(value->request,message.requestId,sizeof(value->request)-1);
+  strncpy(value->session,message.sessionId,sizeof(value->session)-1);
+  return true;
+}
 
 int main() {
   SerialTransport transport;
   Context context;
   transport.setStateHandler(handleState,&context);
+  transport.setPermissionHandler(handlePermission,&context);
   transport.begin();
   Serial.feed("{\"v\":1,\"id\":\"h1\",\"type\":\"hello\"}\n");
   transport.update(1);
   const std::string expectedHelloAck=std::string("{\"v\":1,\"id\":\"h1\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"")+
-    AppConfig::FirmwareVersion+"\",\"capabilities\":[\"agent_identity\"]}\n";
+    AppConfig::FirmwareVersion+"\",\"capabilities\":[\"agent_identity\",\"permission_ui\"]}\n";
   assert(Serial.output==expectedHelloAck); // Full production parse -> queueAck -> TX queue -> USB flush path.
   Serial.clearOutput();
 
@@ -61,6 +75,32 @@ int main() {
   assert(context.calls==2);
   assert(Serial.output.find("\"code\":\"INVALID_AGENT\"")!=std::string::npos);
   Serial.clearOutput();
+
+  const char* permission="{\"v\":1,\"id\":\"p1\",\"type\":\"permission_request\",\"request_id\":\"req1\",\"session_id\":\"sess1\",\"agent\":\"CODEX\",\"description\":\"Simulated permission\",\"expires_in_s\":45}\n";
+  Serial.feed(permission); transport.update(12); transport.update(13); transport.update(14);
+  assert(context.permissionActive && context.permissionCalls==1);
+  assert(Serial.output.find("\"id\":\"p1\",\"type\":\"ack\",\"permission_request\":true")!=std::string::npos);
+  Serial.clearOutput();
+  Serial.feed(permission); transport.update(15); transport.update(16); transport.update(17); // Duplicate USB transaction does not reopen the prompt.
+  assert(context.permissionCalls==1 && Serial.output.find("\"duplicate\":true")!=std::string::npos);
+  Serial.clearOutput();
+  assert(transport.sendPermissionResponse("req1","sess1","review_on_computer"));
+  transport.update(18);
+  assert(Serial.output.find("\"type\":\"permission_response\"")!=std::string::npos);
+  assert(Serial.output.find("\"choice\":\"review_on_computer\"")!=std::string::npos);
+  Serial.clearOutput();
+  Serial.feed("{\"v\":1,\"id\":\"perm-req1\",\"type\":\"ack\"}\n");
+  transport.update(19);
+  assert(Serial.output.empty()); // Async response ACK is consumed without a reply loop.
+  Serial.feed("{\"v\":1,\"id\":\"cx\",\"type\":\"permission_cancel\",\"request_id\":\"wrong\",\"session_id\":\"sess1\"}\n");
+  transport.update(20); transport.update(21);
+  assert(context.permissionActive);
+  Serial.clearOutput();
+  Serial.feed("{\"v\":1,\"id\":\"c1\",\"type\":\"permission_cancel\",\"request_id\":\"req1\",\"session_id\":\"sess1\"}\n");
+  transport.update(22); transport.update(23);
+  assert(!context.permissionActive && Serial.output.find("\"permission_cancel\":true")!=std::string::npos);
+  Serial.clearOutput();
+  assert(!transport.sendPermissionResponse("bad id","sess1","allow_once"));
 
   Serial.feed("{\"v\":1,\"id\":\"bad2\",\"type\":\"set_state\"}\n");
   transport.update(9);

@@ -45,6 +45,25 @@ class PermissionDemoTests(unittest.TestCase):
         request = demo.create()
         self.assertEqual(demo.cancel(request["request_id"])["status"], "CANCELLED")
 
+    def test_device_response_must_match_pending_request_and_session(self):
+        demo = PermissionDemo()
+        request = demo.create("CLAUDE_CODE")
+        demo.mark_device_sent(request["request_id"])
+        wrong = {"type": "permission_response", "request_id": request["request_id"],
+                 "session_id": "another-session", "choice": "allow_once"}
+        with self.assertRaisesRegex(ValueError, "stale or mismatched"):
+            demo.handle_device_message(wrong)
+        correct = {**wrong, "session_id": request["session_id"]}
+        self.assertEqual(demo.handle_device_message(correct)["result"], "ALLOW_ONCE")
+        with self.assertRaisesRegex(ValueError, "stale or mismatched"):
+            demo.handle_device_message(correct)
+
+    def test_disconnect_cancels_only_device_pending_request(self):
+        demo = PermissionDemo()
+        request = demo.create()
+        demo.mark_device_sent(request["request_id"])
+        self.assertEqual(demo.cancel_on_disconnect()["status"], "CANCELLED")
+
 
 if __name__ == "__main__":
     unittest.main()

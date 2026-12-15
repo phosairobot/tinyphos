@@ -3,8 +3,10 @@
 #include <Wire.h>
 #include "../graphics/EyeRenderer.h"
 #include "../graphics/AgentDisplay.h"
+#include "../graphics/PermissionScreen.h"
 #include "../sensors/MotionController.h"
 #include "../input/ButtonController.h"
+#include "../input/JoystickController.h"
 #include "../transport/SerialTransport.h"
 #include "../agent/AgentStateMachine.h"
 #include "../audio/BuzzerController.h"
@@ -37,6 +39,7 @@ class TinyPhosApp {
   AgentDisplay agentDisplay_;
   MotionController motion_;
   ButtonController buttons_;
+  JoystickController joystick_;
   SerialTransport transport_;
   AgentStateMachine agentState_;
   BuzzerController buzzer_;
@@ -53,6 +56,12 @@ class TinyPhosApp {
   float fps_=0.0f;
   bool rawNeutralCaptured_=false,rawCalibrationPending_=false,motionInitialized_=false,serialScanDumped_=false;
   bool remoteProfileActive_=false;
+  bool permissionActive_=false;
+  char permissionRequestId_[25]{},permissionSessionId_[25]{},permissionDescription_[65]{};
+  AgentIdentity displayAgent_=AgentIdentity::TinyPhos;
+  AgentIdentity permissionAgent_=AgentIdentity::TinyPhos;
+  uint8_t permissionSelected_=2;
+  uint32_t permissionExpiresAt_=0;
   bool pendingAudioTransition_=false;
   SoundPattern pendingSoundPattern_=SoundPattern::NONE;
   uint8_t style_=0,color_=0;
@@ -68,5 +77,9 @@ class TinyPhosApp {
   const char* modeName() const;
   const char* imuCodeName() const;
   static bool handleRemoteState(AgentState state,AgentIdentity agent,void* context);
+  static bool handlePermissionMessage(const SerialProtocolMessage& message,void* context);
+  bool onPermissionMessage(const SerialProtocolMessage& message);
   bool applyAgentState(AgentState state,AgentIdentity agent);
+  void closePermission(bool sendCancel);
+  void drawPermissionScreen();
 };

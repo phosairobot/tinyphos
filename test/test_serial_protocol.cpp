@@ -30,6 +30,13 @@ int main() {
   const char* escaped="{\"v\":1,\"id\":\"h1\",\"type\":\"hello\"}";
   assert(serialProtocolParse(escaped,std::strlen(escaped),message));
   assert(std::strcmp(message.type,"hello")==0);
+
+  const char* permission="{\"v\":1,\"id\":\"usb-7\",\"type\":\"permission_request\",\"request_id\":\"req-7\",\"session_id\":\"sess-2\",\"agent\":\"CODEX\",\"description\":\"Simulated request\",\"expires_in_s\":45}";
+  assert(serialProtocolParse(permission,std::strlen(permission),message));
+  assert(message.hasRequestId && message.hasSessionId && message.hasAgent && message.hasDescription && message.hasExpires);
+  assert(std::strcmp(message.requestId,"req-7")==0 && message.expiresInSeconds==45);
+  const char* duplicateRequest="{\"v\":1,\"id\":\"usb-8\",\"type\":\"permission_request\",\"request_id\":\"a\",\"request_id\":\"b\",\"session_id\":\"s\"}";
+  assert(!serialProtocolParse(duplicateRequest,std::strlen(duplicateRequest),message));
   const char* version2="{\"v\":2,\"id\":\"h2\",\"type\":\"hello\"}";
   assert(serialProtocolParse(version2,std::strlen(version2),message));
   assert(message.version==2);

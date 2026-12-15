@@ -5,7 +5,7 @@ namespace AppConfig {
 #ifndef TINYPHOS_BUZZER_ENABLED
 #define TINYPHOS_BUZZER_ENABLED 1
 #endif
-constexpr char FirmwareVersion[] = "0.9.0-agent-display";
+constexpr char FirmwareVersion[] = "0.9.1-interactive-companion";
 // Set to 0 for a same-environment firmware comparison without tone/noTone.
 constexpr bool BuzzerEnabled = TINYPHOS_BUZZER_ENABLED != 0;
 constexpr uint8_t Lis3dhAddress = 0x18;

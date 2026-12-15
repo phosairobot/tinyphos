@@ -31,7 +31,7 @@ MAX_BODY = 4096
 DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.10.1-handshake-diagnostics"
+HOST_VERSION = "0.11.0-interactive-companion"
 
 
 class RequestCancelled(Exception):
@@ -46,6 +46,7 @@ class DeviceBridge:
         self.state = "DISCONNECTED"
         self.firmware = ""
         self.agent_identity_supported = False
+        self.permission_ui_supported = False
         self.hello_command_json = None
         self.hello_ack_json = None
         self.hello_capabilities_received = None
@@ -62,6 +63,10 @@ class DeviceBridge:
         self.request_pending = False
         self.active_event = None
         self.active_cancel = None
+        self._wire_pending = None
+        self._reader_stop = None
+        self._reader_thread = None
+        self.permission_event_handler = None
         self.generation = 0
         self.logs = deque(maxlen=80)
         self.token = secrets.token_urlsafe(24)
@@ -82,6 +87,8 @@ class DeviceBridge:
                 "port": self.port or None, "serial_open": bool(self.ser and self.ser.is_open),
                 "firmware": self.firmware or None, "ack_latency_ms": self.ack_latency_ms,
                 "agent_identity_supported": self.agent_identity_supported,
+                "permission_ui_supported": self.permission_ui_supported,
+                "last_permission_command_json": getattr(self, "last_permission_command_json", None),
                 "host_bridge_path": str(Path(__file__).resolve()),
                 "hello_command_json": self.hello_command_json,
                 "hello_ack_json": self.hello_ack_json,
@@ -155,12 +162,14 @@ class DeviceBridge:
             self.state = "HANDSHAKING"
             self.firmware = ""
             self.agent_identity_supported = False
+            self.permission_ui_supported = False
             self.hello_command_json = None
             self.hello_ack_json = None
             self.hello_capabilities_received = None
             self.hello_capabilities_recognized = []
             self.identity_legacy_reason = "Waiting for hello ACK"
             self.last_set_state_command_json = None
+            self.last_permission_command_json = None
             self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
@@ -168,7 +177,13 @@ class DeviceBridge:
             self.last_command_result = "NONE"
             event, cancel = self._prepare_request_locked("hello", None)
             timeout = self.timeout_seconds
+            self._reader_stop = threading.Event()
+            reader_stop = self._reader_stop
+            self._reader_thread = threading.Thread(target=self._serial_reader,
+                                                   args=(ser, generation, reader_stop), daemon=True)
+            reader = self._reader_thread
         self.log("CONNECTION", f"Port opened: {port} at {BAUD} baud")
+        reader.start()
         self._start_worker(generation, event, cancel, "hello", None, timeout, stabilize=True)
         return {"ok": True, "state": "HANDSHAKING", "port": port,
                 "timeout_seconds": timeout, "stabilize_seconds": 2.0}
@@ -184,12 +199,14 @@ class DeviceBridge:
             self.state = "HANDSHAKING"
             self.firmware = ""
             self.agent_identity_supported = False
+            self.permission_ui_supported = False
             self.hello_command_json = None
             self.hello_ack_json = None
             self.hello_capabilities_received = None
             self.hello_capabilities_recognized = []
             self.identity_legacy_reason = "Waiting for hello ACK"
             self.last_set_state_command_json = None
+            self.last_permission_command_json = None
             self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
@@ -247,6 +264,50 @@ class DeviceBridge:
                     "ack_latency_ms": self.ack_latency_ms,
                     "agent": self.confirmed_agent}
 
+    def send_permission_request(self, request):
+        if not isinstance(request, dict): raise ValueError("permission request must be an object")
+        with self.lock:
+            if not self.permission_ui_supported:
+                raise RuntimeError("Connected firmware does not advertise permission_ui")
+            if not self.ser or not self.ser.is_open or self.state != "CONNECTED":
+                raise RuntimeError("Wio is not connected")
+            if self.request_pending: raise RuntimeError("A USB request is already pending")
+            event, cancel = self._prepare_request_locked("permission_request", None)
+            generation, timeout = self.generation, self.timeout_seconds
+        payload = {"request_id": request["request_id"], "session_id": request["session_id"],
+                   "agent": request["agent"], "description": request["description"],
+                   "expires_in_s": request["expires_in_s"]}
+        self._start_worker(generation, event, cancel, "permission_request", None, timeout,
+                           stabilize=False, payload=payload)
+        if not event.wait(timeout + 1.0):
+            with self.lock:
+                if self.active_event is event:
+                    self.last_command_result = "TIMEOUT permission_request"
+                    self.request_pending = False; self.active_event = self.active_cancel = None
+                    self._wire_pending = None
+            cancel.set()
+        with self.lock:
+            if generation != self.generation: raise RequestCancelled("Permission request cancelled by disconnect")
+            if self.last_command_result != "CONFIRMED permission_request":
+                raise RuntimeError(self.last_command_result)
+        return {"ok": True, "request_id": request["request_id"], "result": "ACKNOWLEDGED"}
+
+    def send_permission_cancel(self, request_id, session_id):
+        with self.lock:
+            if not self.permission_ui_supported or not self.ser or self.state != "CONNECTED":
+                raise RuntimeError("Permission UI firmware is not connected")
+            if self.request_pending: raise RuntimeError("A USB request is already pending")
+            event, cancel = self._prepare_request_locked("permission_cancel", None)
+            generation, timeout = self.generation, self.timeout_seconds
+        self._start_worker(generation, event, cancel, "permission_cancel", None, timeout,
+                           stabilize=False, payload={"request_id": request_id, "session_id": session_id})
+        if not event.wait(timeout + 1.0): cancel.set(); raise TimeoutError("Permission cancel ACK timed out")
+        with self.lock:
+            if generation != self.generation: raise RequestCancelled("Cancel request cancelled by disconnect")
+            if self.last_command_result != "CONFIRMED permission_cancel":
+                raise RuntimeError(self.last_command_result)
+        return {"ok": True, "result": "CANCEL_ACKNOWLEDGED"}
+
     def _prepare_request_locked(self, kind, requested_state):
         self.request_pending = True
         self.pending_state = requested_state
@@ -254,18 +315,22 @@ class DeviceBridge:
         self.active_cancel = threading.Event()
         if kind == "set_state":
             self.last_command_result = f"PENDING {requested_state}"
+        elif kind == "permission_request":
+            self.last_command_result = "PENDING permission_request"
+        elif kind == "permission_cancel":
+            self.last_command_result = "PENDING permission_cancel"
         return self.active_event, self.active_cancel
 
     def _start_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize,
-                      requested_agent=None):
+                      requested_agent=None, payload=None):
         worker = threading.Thread(target=self._request_worker,
                                   args=(generation, event, cancel, kind, requested_state, timeout, stabilize,
-                                        requested_agent),
+                                        requested_agent, payload),
                                   daemon=True)
         worker.start()
 
     def _request_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize,
-                        requested_agent=None):
+                        requested_agent=None, payload=None):
         with self.lock:
             ser = self.ser
         if ser is None:
@@ -279,19 +344,24 @@ class DeviceBridge:
             with self.lock:
                 if generation != self.generation or self.ser is not ser or cancel.is_set():
                     return
-                if stabilize:
-                    ser.reset_input_buffer()
                 msg_id = uuid.uuid4().hex[:12]
                 message = {"v": 1, "id": msg_id, "type": kind}
                 if kind == "set_state":
                     message["state"] = requested_state
                     if requested_agent is not None:
                         message["agent"] = requested_agent
+                if payload:
+                    message.update(payload)
                 wire = (json.dumps(message, separators=(",", ":")) + "\n").encode("ascii")
                 raw_command_json = wire[:-1].decode("ascii")
                 started = time.monotonic()
+                self._wire_pending = {"id": msg_id, "event": event, "cancel": cancel,
+                                      "kind": kind, "state": requested_state,
+                                      "agent": requested_agent, "started": started,
+                                      "generation": generation}
                 written = ser.write(wire)
                 if written != len(wire):
+                    self._wire_pending = None
                     raise RuntimeError(f"Partial USB write: {written}/{len(wire)} bytes")
                 if kind == "hello":
                     self.hello_command_json = raw_command_json
@@ -299,86 +369,27 @@ class DeviceBridge:
                     self.hello_capabilities_received = None
                     self.hello_capabilities_recognized = []
                     self.identity_legacy_reason = "Hello sent; waiting for matching ACK"
-                else:
+                elif kind == "set_state":
                     self.last_set_state_command_json = raw_command_json
-            self.log("HELLO TX" if kind == "hello" else "STATE TX", msg_id if kind == "hello" else f"id={msg_id} state={requested_state}")
-            deadline = started + timeout
-            rx = bytearray()
-            while not cancel.is_set() and time.monotonic() < deadline:
-                data = ser.read(128)
-                if not data:
-                    continue
-                rx.extend(data)
-                if len(rx) > 2048:
-                    rx.clear()
-                    raise RuntimeError("Serial response exceeded the line buffer")
-                while b"\n" in rx:
-                    raw, _, remainder = rx.partition(b"\n")
-                    rx = bytearray(remainder)
-                    try:
-                        response = json.loads(raw.rstrip(b"\r").decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError):
-                        continue
-                    if not isinstance(response, dict) or response.get("id") != msg_id:
-                        continue
-                    if response.get("v") != 1 or response.get("type") != "ack":
-                        raise RuntimeError("Invalid ACK for USB request")
-                    if kind == "hello":
-                        if response.get("device") != "tinyPhos":
-                            raise RuntimeError("Hello ACK did not identify tinyPhos")
-                    elif response.get("state") != requested_state:
-                        raise RuntimeError("ACK state does not match the requested state")
-                    latency = round((time.monotonic() - started) * 1000.0, 2)
-                    with self.lock:
-                        if generation != self.generation or self.ser is not ser or cancel.is_set():
-                            return
-                        self.ack_latency_ms = latency
-                        if kind == "hello":
-                            self.firmware = str(response.get("firmware") or "")
-                            capabilities = response.get("capabilities", [])
-                            self.agent_identity_supported = (isinstance(capabilities, list) and
-                                                             "agent_identity" in capabilities)
-                            self.hello_ack_json = raw.rstrip(b"\r").decode("utf-8", errors="replace")
-                            self.hello_capabilities_received = response.get("capabilities")
-                            self.hello_capabilities_recognized = ([capability for capability in capabilities
-                                                                   if capability == "agent_identity"]
-                                                                  if isinstance(capabilities, list) else [])
-                            if self.agent_identity_supported:
-                                self.identity_legacy_reason = "Capability 'agent_identity' recognized in hello ACK"
-                            elif "capabilities" not in response:
-                                self.identity_legacy_reason = "Hello ACK has no 'capabilities' field"
-                            elif not isinstance(capabilities, list):
-                                self.identity_legacy_reason = "Hello ACK 'capabilities' field is not a JSON array"
-                            else:
-                                self.identity_legacy_reason = "Hello ACK capabilities do not contain exact value 'agent_identity'"
-                            self.state = "CONNECTED"
-                        else:
-                            ack_agent = response.get("agent")
-                            if ack_agent is not None and ack_agent != requested_agent:
-                                raise RuntimeError("ACK agent does not match the requested identity")
-                            self.last_confirmed_state = requested_state
-                            self.confirmed_agent = ack_agent
-                            self.last_command_result = f"CONFIRMED {requested_state}"
-                        self.request_pending = False
-                        self.pending_state = None
-                        self.active_event = None
-                        self.active_cancel = None
-                    self.log("ACK RX", f"id={msg_id}" + (f" state={requested_state}" if kind == "set_state" else f" firmware={self.firmware}"))
-                    self.log("LATENCY", f"{latency:.2f} ms")
-                    if kind == "hello" and self.lifecycle:
-                        self.lifecycle.on_bridge_ready()
-                    event.set()
-                    return
-            if cancel.is_set():
+                elif kind in ("permission_request", "permission_cancel"):
+                    self.last_permission_command_json = raw_command_json
+            self.log("HELLO TX" if kind == "hello" else "STATE TX" if kind == "set_state" else "PERMISSION TX",
+                     msg_id if kind == "hello" else f"id={msg_id} kind={kind}")
+            if event.wait(timeout):
                 return
+            if cancel.is_set(): return
             with self.lock:
                 if generation == self.generation and self.ser is ser:
+                    if self._wire_pending and self._wire_pending.get("id") == msg_id:
+                        self._wire_pending = None
                     if kind == "hello":
                         self.state = "TIMEOUT"
                         self.last_error = f"No matching hello ACK within {timeout}s"
                         self.identity_legacy_reason = self.last_error
-                    else:
+                    elif kind == "set_state":
                         self.last_command_result = f"TIMEOUT set_state {requested_state} after {timeout}s"
+                    else:
+                        self.last_command_result = "TIMEOUT permission_request"
                     self.request_pending = False
                     self.pending_state = None
                     self.active_event = None
@@ -388,10 +399,14 @@ class DeviceBridge:
         except (SerialException, OSError, RuntimeError) as exc:
             with self.lock:
                 if generation == self.generation and self.ser is ser and not cancel.is_set():
+                    if self._wire_pending and self._wire_pending.get("event") is event:
+                        self._wire_pending = None
                     self.last_error = str(exc)
                     if kind == "hello":
                         self.state = "ERROR"
                         self.identity_legacy_reason = f"Handshake failed: {exc}"
+                    elif kind == "set_state":
+                        self.last_command_result = f"ERROR {exc}"
                     else:
                         self.last_command_result = f"ERROR {exc}"
                     self.request_pending = False
@@ -402,16 +417,139 @@ class DeviceBridge:
                 self.log("ERROR", str(exc))
             event.set()
 
+    def _serial_reader(self, ser, generation, stop_event):
+        buffer = bytearray()
+        # A blocking line reader owns serial RX for this connection. The bridge
+        # does not poll, emit heartbeats, or open a second serial reader.
+        try: ser.timeout = None
+        except AttributeError: pass
+        while not stop_event.is_set():
+            try:
+                chunk = ser.read_until(b"\n")
+            except (SerialException, OSError) as exc:
+                if not stop_event.is_set(): self.log("SERIAL RX ERROR", str(exc))
+                return
+            if not chunk: continue
+            buffer.extend(chunk)
+            if len(buffer) > 4096:
+                buffer.clear(); self.log("SERIAL RX", "discarded oversized line"); continue
+            while b"\n" in buffer:
+                raw, _, remainder = buffer.partition(b"\n"); buffer = bytearray(remainder)
+                try: response = json.loads(raw.rstrip(b"\r").decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError): continue
+                if not isinstance(response, dict) or response.get("v") != 1: continue
+                if response.get("type") in ("permission_response", "permission_cancel"):
+                    handler = self.permission_event_handler
+                    if handler:
+                        try:
+                            handler(response)
+                        except (ValueError, RuntimeError) as exc:
+                            self.log("PERMISSION RX", str(exc))
+                        try: self._ack_permission_event(ser, generation, response.get("id"))
+                        except (SerialException, OSError, RuntimeError) as exc:
+                            self.log("PERMISSION ACK TX", str(exc))
+                    continue
+                if response.get("type") != "ack": continue
+                self._accept_ack(ser, generation, response, raw.rstrip(b"\r").decode("utf-8", "replace"))
+
+    def _ack_permission_event(self, ser, generation, event_id):
+        if (not isinstance(event_id, str) or not event_id or len(event_id) > 24 or
+                any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_." for c in event_id)):
+            self.log("PERMISSION RX", "ignored event with unsafe message ID")
+            return
+        wire = (json.dumps({"v": 1, "id": event_id, "type": "ack"}, separators=(",", ":")) + "\n").encode("ascii")
+        with self.lock:
+            if generation != self.generation or self.ser is not ser or not ser.is_open: return
+            written = ser.write(wire)
+            if written != len(wire): raise RuntimeError("Partial permission event ACK write")
+        self.log("PERMISSION ACK TX", event_id)
+
+    def _accept_ack(self, ser, generation, response, raw_json):
+        with self.lock:
+            pending = self._wire_pending
+            if (not pending or response.get("id") != pending["id"] or
+                    generation != self.generation or ser is not self.ser): return
+            kind, state = pending["kind"], pending["state"]
+            if kind == "hello":
+                if response.get("device") != "tinyPhos":
+                    error = "Hello ACK did not identify tinyPhos"
+                else: error = None
+            elif kind == "set_state" and response.get("state") != state:
+                error = "ACK state does not match the requested state"
+            elif kind == "permission_request" and response.get("permission_request") is not True:
+                error = "Permission request ACK is invalid"
+            elif kind == "permission_cancel" and response.get("permission_cancel") is not True:
+                error = "Permission cancel ACK is invalid"
+            else: error = None
+            event = pending["event"]
+            if error:
+                self.last_error = error
+                self.last_command_result = f"ERROR {error}"
+                self.request_pending = False; self.pending_state = None
+                self.active_event = self.active_cancel = None; self._wire_pending = None
+                event.set(); return
+            latency = round((time.monotonic() - pending["started"]) * 1000.0, 2)
+            self.ack_latency_ms = latency
+            if kind == "hello":
+                capabilities = response.get("capabilities", [])
+                capability_list = capabilities if isinstance(capabilities, list) else []
+                self.firmware = str(response.get("firmware") or "")
+                self.agent_identity_supported = "agent_identity" in capability_list
+                self.permission_ui_supported = "permission_ui" in capability_list
+                self.hello_ack_json = raw_json
+                self.hello_capabilities_received = response.get("capabilities")
+                self.hello_capabilities_recognized = [value for value in capability_list
+                                                       if value in ("agent_identity", "permission_ui")]
+                if self.agent_identity_supported:
+                    self.identity_legacy_reason = "Capability 'agent_identity' recognized in hello ACK"
+                elif "capabilities" not in response:
+                    self.identity_legacy_reason = "Hello ACK has no 'capabilities' field"
+                elif not isinstance(capabilities, list):
+                    self.identity_legacy_reason = "Hello ACK 'capabilities' field is not a JSON array"
+                else:
+                    self.identity_legacy_reason = "Hello ACK capabilities do not contain exact value 'agent_identity'"
+                self.state = "CONNECTED"
+            elif kind == "set_state":
+                ack_agent = response.get("agent")
+                if ack_agent is not None and ack_agent != pending["agent"]:
+                    self.last_error = "ACK agent does not match the requested identity"
+                    self.last_command_result = f"ERROR {self.last_error}"
+                    self.request_pending = False; self.pending_state = None
+                    self.active_event = self.active_cancel = None; self._wire_pending = None
+                    event.set(); return
+                self.last_confirmed_state = state; self.confirmed_agent = ack_agent
+                self.last_command_result = f"CONFIRMED {state}"
+            else:
+                self.last_command_result = f"CONFIRMED {kind}"
+            self.request_pending = False; self.pending_state = None
+            self.active_event = self.active_cancel = None; self._wire_pending = None
+        self.log("ACK RX", f"id={response.get('id')} type={kind}")
+        self.log("LATENCY", f"{latency:.2f} ms")
+        if kind == "hello" and self.lifecycle: self.lifecycle.on_bridge_ready()
+        event.set()
+
     def disconnect(self):
+        handler = self.permission_event_handler
+        owner = getattr(handler, "__self__", None)
+        if self.is_connected() and owner and hasattr(owner, "status"):
+            current = owner.status()
+            if current.get("status") == "PENDING" and current.get("device_sent"):
+                try: self.send_permission_cancel(current["request_id"], current["session_id"])
+                except (RuntimeError, TimeoutError, RequestCancelled) as exc:
+                    self.log("PERMISSION CANCEL", f"could not notify Wio before disconnect: {exc}")
         with self.lock:
             self.generation += 1
             cancel, event = self.active_cancel, self.active_event
             was_pending_state = self.pending_state
             ser, self.ser = self.ser, None
+            reader_stop, self._reader_stop = self._reader_stop, None
+            self._reader_thread = None
+            self._wire_pending = None
             port, self.port = self.port, ""
             self.state = "DISCONNECTED"
             self.firmware = ""
             self.agent_identity_supported = False
+            self.permission_ui_supported = False
             self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
@@ -422,6 +560,7 @@ class DeviceBridge:
                 self.last_command_result = f"CANCELLED {was_pending_state}"
         if cancel:
             cancel.set()
+        if reader_stop: reader_stop.set()
         if event:
             event.set()
         if ser:
@@ -432,6 +571,8 @@ class DeviceBridge:
         self.log("DISCONNECTION", f"Port closed: {port}" if port else "Disconnected")
         if self.lifecycle:
             self.lifecycle.on_bridge_disconnected()
+        if owner and hasattr(owner, "cancel_on_disconnect"):
+            owner.cancel_on_disconnect()
         return {"ok": True, "state": "DISCONNECTED"}
 
 
@@ -447,6 +588,7 @@ lifecycle = AgentLifecycleManager(
 )
 bridge.lifecycle = lifecycle
 permission_demo = PermissionDemo()
+bridge.permission_event_handler = permission_demo.handle_device_message
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -515,13 +657,25 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict): raise ValueError("JSON object required")
             if self.path == "/api/v1/permission-demo":
                 action = body.get("action")
-                if action == "create" and set(body) == {"action"}:
-                    result = permission_demo.create()
+                if action == "create" and set(body) in ({"action"}, {"action", "agent"}):
+                    result = permission_demo.create(body.get("agent", "CODEX"))
+                elif action == "send_to_device" and set(body) == {"action", "request_id"}:
+                    current = permission_demo.status()
+                    if current.get("request_id") != body["request_id"] or current.get("status") != "PENDING":
+                        raise ValueError("permission request is no longer pending")
+                    request = {**current, "expires_in_s": permission_demo.remaining_seconds()}
+                    bridge.send_permission_request(request)
+                    result = permission_demo.mark_device_sent(body["request_id"])
                 elif action == "select" and set(body) == {"action", "request_id", "choice"}:
                     result = permission_demo.select(body["request_id"], body["choice"])
                 elif action == "confirm" and set(body) == {"action", "request_id"}:
                     result = permission_demo.confirm(body["request_id"])
                 elif action == "cancel" and set(body) == {"action", "request_id"}:
+                    current = permission_demo.status()
+                    if current.get("request_id") != body["request_id"]:
+                        raise ValueError("unknown permission request")
+                    if current.get("device_sent") and bridge.is_connected():
+                        bridge.send_permission_cancel(current["request_id"], current["session_id"])
                     result = permission_demo.cancel(body["request_id"])
                 else:
                     raise ValueError("invalid permission demo action")

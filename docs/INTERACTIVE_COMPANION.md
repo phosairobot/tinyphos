@@ -1,8 +1,8 @@
-# Interactive Agent Companion — M4.1
+# Interactive Agent Companion — M4.1 / M4.2
 
 ## Scope and security boundary
 
-M4.1 explores how a Wio Terminal could present a pending agent permission request and collect an explicit physical choice. The current proof of concept is confined to the Control Center: it creates a simulated request and records a simulated choice in memory. It does not open USB, read or write agent hook decisions, or affect Claude Code or Codex.
+M4.2 extends the Control Center simulator to the Wio Terminal. A simulated request can be sent to compatible firmware, navigated with the 5-way switch, and confirmed with the center press. The dashboard-only choice path remains available without hardware. All choices remain simulation results: they are never sent to Claude Code or Codex and cannot approve an agent action.
 
 This boundary is deliberate. `Allow Once` is an authorization decision. A future adapter must pass it back only through the documented native permission hook, after an explicit press on the device, and only for the exact pending request. `Deny` must likewise be tied to that request. `Review on Computer` must make no decision and leave the normal agent approval UI in control. A timeout, disconnect, unknown ID, malformed reply, or lost session must never become an allow.
 
@@ -23,20 +23,20 @@ Retain JSON Lines v1 framing, the current handshake, `set_state`, ACK matching, 
 Illustrative host-to-device request:
 
 ```json
-{"v":1,"id":"usb-transaction-id","type":"permission_request","request_id":"opaque-request-id","source":"codex","session_id":"pseudonymous-session-id","expires_in_s":45,"choices":["allow_once","deny","review_on_computer"]}
+{"v":1,"id":"usb-transaction-id","type":"permission_request","request_id":"opaque-request-id","session_id":"pseudonymous-session-id","agent":"CODEX","description":"Simulated tool permission request","expires_in_s":45}
 ```
 
 The request carries no prompt, command, tool arguments, file paths, output, or credential. `request_id` is unique for one pending approval, independent of the USB transaction ID. `session_id` is a short-lived pseudonymous alias; it associates an answer with the originating session without exposing the native session ID. The device ACK only confirms receipt and display eligibility; it does not mean that a choice was made.
 
-Illustrative device-to-host response, emitted only after the user presses the physical center button to confirm the highlighted choice:
+Device-to-host response, emitted only after the user presses the physical center button to confirm the highlighted choice:
 
 ```json
-{"v":1,"id":"usb-response-id","type":"permission_response","request_id":"opaque-request-id","session_id":"pseudonymous-session-id","choice":"deny"}
+{"v":1,"id":"perm-opaque-request-id","type":"permission_response","request_id":"opaque-request-id","session_id":"pseudonymous-session-id","choice":"deny"}
 ```
 
-Responses are one-shot and tied to the exact outstanding request and session. The host rejects unknown, duplicate, expired, canceled, mismatched-session, and late responses. No choice is inferred from navigation, button release, disconnect, timeout, or reboot. `Review on Computer` means “abstain”; the native prompt remains in charge. The host then delivers a hook result only if the relevant native API and current policy explicitly support it. An abstention is never encoded as allow.
+The host ACKs async permission events using the event ID. The firmware retains only one pending event ACK ID. Permission command ACKs remain separate, correlated USB transactions; the bridge reader handles both command ACKs and async events through one serial owner. Responses are one-shot and tied to the exact outstanding request and session. The host rejects unknown, duplicate, expired, canceled, and mismatched-session responses. No choice is inferred from navigation, button release, disconnect, timeout, or reboot. `Review on Computer` is a simulation choice only; no native prompt is changed.
 
-The Wio can show a compact request panel with `Allow Once`, `Deny`, and `Review on Computer`; up/down or left/right moves selection, center confirms, and a separate back action cancels. No tool arguments are shown. The existing display region and eye renderer need a layout feasibility pass before firmware changes: the eyes occupy most of the center area, so the prototype must not overwrite eyes on every frame or change animation, motion, sound, or lifecycle semantics.
+The Wio shows the agent name, a short generic description, and the three choices. Up/down moves the highlight, center confirms, and left cancels. The initial selection is always `Review on Computer`. No command, tool arguments, prompt text, paths, or output is sent to the device. While the panel covers the central eye area, gaze and motion sampling continue and the eye renderer advances behind it; the permission panel is restored after eye frames and normal display rendering resumes when it closes. Existing A/B/C button behavior is retained.
 
 ## Request lifecycle
 
@@ -48,16 +48,18 @@ The Wio can show a compact request panel with `Allow Once`, `Deny`, and `Review 
 - A confirmed response consumes the request ID before forwarding the result, preventing duplicate authorization.
 - Keep approval state separate from lifecycle state so the existing eye state manager and its priority policy remain unchanged.
 
-The existing host only reads USB while a request is pending and currently expects a matching ACK to complete that operation. Delivering an asynchronous physical response while lifecycle commands also need to flow therefore requires an explicit transport design review. Do not add heartbeat or periodic USB polling. Keep one serial owner, one bounded dispatch path, and one pending USB request; if a future design cannot satisfy both responsive lifecycle updates and exact response correlation under those constraints, retain `Review on Computer` as the only supported choice until it can.
+The bridge owns one blocking serial reader for the connection. It reads newline-terminated frames and routes matching ACKs to the single outstanding command worker; asynchronous permission responses are correlated to the in-memory simulator independently, then ACKed by the same serial owner under the bridge lock. There is no heartbeat, timer-driven serial poll, or second serial-port owner. A normal lifecycle command can proceed after the permission-request ACK while the device waits for joystick input.
 
 ## Prototype usage
 
-Open the Control Center and use **Simulate Permission Request**. Select a choice, then press **Confirm Choice** as a separate action. The prototype displays generated request and session aliases, supports cancel and a 60-second timeout, permits one pending request, and keeps no persistent state. Its result is display-only and is never sent to an agent or firmware.
+Open the Control Center and use **Simulate Permission Request**. For dashboard-only testing, select a choice and use **Confirm Choice**. For physical testing, connect a Wio that advertises `permission_ui`, then select **Send to Wio**. The device starts on Review on Computer. Navigate with up/down; center confirms; left cancels. The dashboard displays the device response and identifies it as a device result. Requests have generated IDs, a pseudonymous demo session ID, a 60-second deadline, and no persistent state.
 
 ## Compatibility and limitations
 
-- No firmware, USB protocol, lifecycle manager, Claude Code integration, or Codex integration changes are part of this prototype.
-- The dashboard simulation is not a hardware test. Physical 5-way switch navigation and display rendering remain unimplemented.
+- Firmware reports `permission_ui` in hello capabilities. New hosts send permission messages only when that capability is present. Older firmware remains usable for lifecycle and identity; older hosts ignore the extra capability and continue existing messages unchanged.
+- Host tests use a mocked serial port. They validate message routing and ACK correlation, not physical USB timing or switch behavior.
+- Physical Wio behavior has not yet been validated. Display readability, switch mapping, USB response delivery/ACK, timing, and eye overlay behavior require the hardware checklist below.
+- A physical disconnect while the bridge is still running sends a correlated `permission_cancel` before closing when possible. Abrupt cable removal or host crash cannot send a cancel; the on-device deadline clears the simulated prompt and no approval is produced.
 - Native hooks can return decisions, but that does not make an external device automatically safe or authorized. Hook trust, user confirmation, enterprise policy, sandboxing, and normal agent authorization remain authoritative.
 - Codex IDE and desktop support depends on their loading the same local hooks in a trusted environment. This project has not validated permission decisions in those surfaces.
 - tinyPhos does not start Codex App Server or replace the Codex client.
@@ -69,6 +71,6 @@ Open the Control Center and use **Simulate Permission Request**. Select a choice
 - Verify capability-gated request and response framing, ACK IDs, duplicate rejection, expiry, cancel, disconnect, and late-response rejection using a serial mock before attaching hardware.
 - On the Wio, verify each directional switch input and center press with debounce; confirm no choice is made without the center press.
 - Confirm the request panel does not damage header/footer identity or icon, and that eye blink, tilt, shake, IMU sampling, buzzer patterns, and lifecycle display resume correctly.
-- Confirm timeout and cancellation leave the native Claude Code or Codex prompt in control and never grant permission.
-- Verify physical confirmation reaches only the matching native request and is consumed once.
+- Confirm timeout and cancellation affect only the simulator and never grant agent permission.
+- Verify a physical response reaches only the matching simulated request and is consumed once; check its event ACK is accepted before disconnecting.
 - Repeat with no USB host, a bridge restart, a firmware reset, two concurrent agent sessions, and a stale response.

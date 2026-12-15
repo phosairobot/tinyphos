@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import bridge
 from integrations.codex.hook_adapter import sanitized_event
+from permission_demo import PermissionDemo
 
 
 class FakeSerial:
@@ -36,7 +37,11 @@ class FakeSerial:
             reply = {"v": 1, "id": "wrong-id" if self.wrong_id else request["id"],
                      "type": "ack", "device": "tinyPhos", "firmware": self.firmware}
             if request["type"] == "hello" and self.agent_capable:
-                reply["capabilities"] = ["agent_identity"]
+                reply["capabilities"] = ["agent_identity", "permission_ui"]
+            if request["type"] == "permission_request":
+                reply["permission_request"] = True
+            if request["type"] == "permission_cancel":
+                reply["permission_cancel"] = True
             if request["type"] == "set_state":
                 reply["state"] = "IDLE" if self.wrong_state else request.get("state")
                 if self.agent_capable:
@@ -55,6 +60,12 @@ class FakeSerial:
         try: return self.rx.get(timeout=.01)
         except queue.Empty: return b""
 
+    def read_until(self, expected=b"\n"):
+        return self.read(4096)
+
+    def read_until(self, expected=b"\n"):
+        return self.read(4096)
+
     def close(self): self.is_open = False
 
 
@@ -63,6 +74,8 @@ class BridgeTests(unittest.TestCase):
         FakeSerial.instances.clear()
         self.device = None
         self.bridge = bridge.DeviceBridge()
+        self.permission_demo = PermissionDemo()
+        self.bridge.permission_event_handler = self.permission_demo.handle_device_message
         self.port = SimpleNamespace(device="PORT-WIO-01", description="Wio Terminal", hwid="test")
         port_record = {"device": self.port.device, "description": self.port.description, "hwid": self.port.hwid,
                        "vid": None, "pid": None}
@@ -132,6 +145,68 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "agent must be"):
             self.bridge.set_state("THINKING", 1, agent="MCP")
 
+    def test_permission_request_ack_and_asynchronous_device_choice(self):
+        self.agent_capable = True
+        self.connect()
+        request = self.permission_demo.create("CODEX")
+        result = self.bridge.send_permission_request({**request, "expires_in_s": 30})
+        self.permission_demo.mark_device_sent(request["request_id"])
+        self.assertEqual(result["result"], "ACKNOWLEDGED")
+        wire = json.loads(self.device.writes[-1])
+        self.assertEqual(wire["type"], "permission_request")
+        self.assertEqual(wire["request_id"], request["request_id"])
+        self.assertEqual(wire["session_id"], request["session_id"])
+        self.assertEqual(self.bridge.last_command_result, "CONFIRMED permission_request")
+
+        response = {"v": 1, "id": "perm-" + request["request_id"],
+                    "type": "permission_response", "request_id": request["request_id"],
+                    "session_id": request["session_id"], "choice": "deny"}
+        self.device.rx.put((json.dumps(response) + "\n").encode())
+        self.assertTrue(self.wait_for(lambda: self.permission_demo.status()["status"] == "COMPLETED"))
+        self.assertEqual(self.permission_demo.status()["result"], "DENY")
+        self.device.rx.put((json.dumps(response) + "\n").encode())
+        time.sleep(.04)
+        self.assertEqual(self.permission_demo.status()["result"], "DENY")
+
+    def test_permission_cancel_and_mismatched_response_are_ignored(self):
+        self.agent_capable = True
+        self.connect()
+        request = self.permission_demo.create("CLAUDE_CODE")
+        self.bridge.send_permission_request({**request, "expires_in_s": 30})
+        self.permission_demo.mark_device_sent(request["request_id"])
+        mismatched = {"v": 1, "id": "perm-wrong", "type": "permission_response",
+                      "request_id": "wrong", "session_id": request["session_id"], "choice": "allow_once"}
+        self.device.rx.put((json.dumps(mismatched) + "\n").encode())
+        self.assertTrue(self.wait_for(lambda: any("mismatched" in row["message"]
+                                                   for row in self.bridge.logs)))
+        self.assertEqual(self.permission_demo.status()["status"], "PENDING")
+        self.bridge.send_permission_cancel(request["request_id"], request["session_id"])
+        self.assertEqual(json.loads(self.device.writes[-1])["type"], "permission_cancel")
+        cancel_event = {"v": 1, "id": "cancel-" + request["request_id"],
+                        "type": "permission_cancel", "request_id": request["request_id"],
+                        "session_id": request["session_id"]}
+        self.device.rx.put((json.dumps(cancel_event) + "\n").encode())
+        self.assertTrue(self.wait_for(lambda: self.permission_demo.status()["status"] == "CANCELLED"))
+
+    def test_old_firmware_never_receives_permission_request(self):
+        self.connect()
+        self.assertFalse(self.bridge.permission_ui_supported)
+        before = len(self.device.writes)
+        with self.assertRaisesRegex(RuntimeError, "does not advertise permission_ui"):
+            self.bridge.send_permission_request({})
+        self.assertEqual(len(self.device.writes), before)
+
+    def test_disconnect_sends_cancel_and_clears_device_request(self):
+        self.agent_capable = True
+        self.connect()
+        request = self.permission_demo.create("CODEX")
+        self.bridge.send_permission_request({**request, "expires_in_s": 30})
+        self.permission_demo.mark_device_sent(request["request_id"])
+        self.bridge.disconnect()
+        commands = [json.loads(row) for row in self.device.writes]
+        self.assertIn("permission_cancel", [item["type"] for item in commands])
+        self.assertEqual(self.permission_demo.status()["status"], "CANCELLED")
+
     def test_legacy_and_agent_display_firmware_capabilities_end_to_end(self):
         self.fake_firmware = "0.8.1"
         self.connect()
@@ -153,8 +228,8 @@ class BridgeTests(unittest.TestCase):
         self.connect()
         self.assertEqual(self.bridge.firmware, "0.9.0-agent-display")
         self.assertTrue(self.bridge.status()["agent_identity_supported"])
-        self.assertEqual(self.bridge.status()["hello_capabilities_received"], ["agent_identity"])
-        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"], ["agent_identity"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_received"], ["agent_identity", "permission_ui"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"], ["agent_identity", "permission_ui"])
         codex = self.bridge.set_state("THINKING", 1, agent="CODEX")
         claude = self.bridge.set_state("THINKING", 1, agent="CLAUDE_CODE")
         self.assertEqual(codex["agent"], "CODEX")

@@ -4,15 +4,23 @@
 
 ### M4.1 — Permission request prototype
 
-- [ ] Keep permission responses behind each agent's native permission policy; no integration may silently grant or broaden access.
+- [x] Keep permission results display-only; native hook approvals remain outside the scope of this milestone.
 - [x] Verify Claude Code and Codex native `PermissionRequest` hooks. Both expose allow/deny decisions, but that makes a hook a security-sensitive decision surface.
 - [x] Define a capability-gated, correlated bidirectional USB message design in [INTERACTIVE_COMPANION.md](INTERACTIVE_COMPANION.md); retain v1 `hello` and `set_state` unchanged.
-- [x] Add an isolated Control Center prototype with simulated requests, request/session IDs, one pending request, expiry, cancellation and separate explicit confirmation.
-- [ ] Implement capability-gated Wio display and 5-way joystick interaction after protocol/API review and physical interaction design.
-- [ ] Add end-to-end hook → approval response validation without weakening user, project, sandbox or managed policy.
-- [ ] Hardware validate request rendering, joystick debounce, cancellation, timeout, normal eyes/IMU/buzzer/lifecycle and old-host/old-firmware interoperability.
+- [x] Add simulated Control Center requests with request/session IDs, bounded lifetime, cancellation and explicit dashboard confirmation.
+- [x] Keep the simulator isolated from Claude Code and Codex permission decisions.
 
-The current prototype is intentionally host-only. It does not communicate with the Wio or either agent and its displayed choice is not an approval.
+### M4.2 — Physical interaction (implemented; hardware validation pending)
+
+- [x] Add capability-gated `permission_ui` handshake and backward-compatible request, response, cancel, and async event ACK messages.
+- [x] Add one blocking serial reader per bridge connection; command workers share its ACK routing and never read the serial port themselves.
+- [x] Add a Wio permission panel and debounced 5-way input: up/down navigation, center confirmation, left cancellation, Review on Computer selected by default.
+- [x] Extend the simulator to send a request to capable firmware and display the actual joystick response; retain dashboard-only choices.
+- [x] Keep permission results display-only; do not connect them to native agent hooks.
+- [x] Add host, firmware protocol/transport, joystick and renderer-preview checks.
+- [ ] Physically validate switch mapping/debounce, display legibility, async response ACKs, timeout/disconnect cancellation, old firmware, and normal eye/IMU/buzzer/lifecycle behavior on the Wio.
+
+Firmware `0.9.1-interactive-companion` and host `0.11.0-interactive-companion` are proposed for M4.2. The companion displays simulated permission requests only; no response can authorize an agent tool.
 
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 
