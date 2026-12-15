@@ -1,0 +1,28 @@
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DashboardPollingTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js is optional for host-only installations")
+    def test_permission_and_concurrency_regressions(self):
+        result = subprocess.run(
+            [shutil.which("node"), "--test", str(ROOT / "host" / "dashboard" / "test_polling.js")],
+            cwd=ROOT, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_backend_serves_dashboard_poller_and_m42_routes(self):
+        bridge = (ROOT / "host" / "bridge.py").read_text(encoding="utf-8")
+        dashboard = (ROOT / "host" / "dashboard" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('self.path == "/dashboard/polling.js"', bridge)
+        self.assertIn('self.path == "/api/v1/status"', bridge)
+        self.assertIn('self.path == "/api/v1/permission-demo"', bridge)
+        self.assertIn('<script src="/dashboard/polling.js"></script>', dashboard)
+
+
+if __name__ == "__main__":
+    unittest.main()

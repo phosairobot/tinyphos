@@ -517,5 +517,24 @@ class BridgeTests(unittest.TestCase):
             self.assertFalse(handler._guard(app=False))
             self.assertEqual(handler.response_code, 403)
 
+    def test_running_backend_serves_m42_dashboard_and_permission_routes(self):
+        def invoke(path):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            handler.path = path
+            handler.headers = {"Host": "127.0.0.1:8765"}
+            handler.wfile = io.BytesIO()
+            handler._guard = lambda app=False: True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None
+            handler.end_headers = lambda: None
+            handler.do_GET()
+            return handler.response_code, handler.wfile.getvalue()
+
+        for path in ("/dashboard/polling.js", "/api/v1/status", "/api/v1/permission-demo"):
+            with self.subTest(path=path):
+                code, body = invoke(path)
+                self.assertEqual(code, 200)
+                self.assertTrue(body)
+
 
 if __name__ == "__main__": unittest.main()

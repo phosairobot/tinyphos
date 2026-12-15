@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from host.control import (
-    HOST_DIR, HOST_VERSION, bridge_health, ensure_venv, health_identifies_bridge,
+    DIAGNOSTIC_SCHEMA, HOST_DIR, HOST_VERSION, bridge_health, ensure_venv, health_identifies_bridge,
     health_matches_current_bridge, start_bridge, stop_bridge,
 )
 from host.integrations.claude_code import install_hooks
@@ -183,17 +183,19 @@ class BridgeProcessOwnershipTests(unittest.TestCase):
     def test_runtime_health_rejects_stale_bridge_and_requires_path_and_schema(self):
         current = {"ok": True, "service": "tinyPhos", "pid": 42,
                    "host_version": HOST_VERSION, "bridge_path": str(HOST_DIR / "bridge.py"),
-                   "diagnostic_schema": 1}
+                   "diagnostic_schema": DIAGNOSTIC_SCHEMA}
         self.assertTrue(health_matches_current_bridge(current))
         stale = dict(current, host_version="0.10.0-multi-agent", diagnostic_schema=None)
         self.assertFalse(health_matches_current_bridge(stale))
+        self.assertFalse(health_matches_current_bridge(dict(current, diagnostic_schema=1)))
 
     def test_start_replaces_owned_outdated_bridge_before_dashboard(self):
         with tempfile.TemporaryDirectory() as temp:
             pid_file = Path(temp) / ".bridge.pid"
             pid_file.write_text("4210", encoding="utf-8")
             stale = {"ok": True, "service": "tinyPhos", "pid": 4210,
-                     "host_version": "0.10.0-multi-agent"}
+                     "host_version": HOST_VERSION, "bridge_path": str(HOST_DIR / "bridge.py"),
+                     "diagnostic_schema": 1}
             new_proc = SimpleNamespace(pid=4213)
             with patch("host.control.PID_FILE", pid_file):
                 with patch("host.control.CONTROL_LOCK", Path(temp) / "control.lock"):
@@ -222,7 +224,7 @@ class BridgeProcessOwnershipTests(unittest.TestCase):
                                     "ok": True, "service": "tinyPhos", "pid": 4210,
                                     "host_version": HOST_VERSION,
                                     "bridge_path": str(HOST_DIR / "bridge.py"),
-                                    "diagnostic_schema": 1,
+                                    "diagnostic_schema": DIAGNOSTIC_SCHEMA,
                                 }):
                                     with patch("host.control.wait_for_http", return_value=True):
                                         with patch("host.control.subprocess.Popen") as popen:

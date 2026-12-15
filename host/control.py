@@ -23,7 +23,8 @@ CONTROL_LOCK = HOST_DIR / ".control.lock"
 LOG_FILE = HOST_DIR / "bridge.log"
 VENV = HOST_DIR / ".venv"
 CORE = ROOT / ".pio-core"
-HOST_VERSION = "0.10.1-handshake-diagnostics"
+HOST_VERSION = "0.11.0-interactive-companion"
+DIAGNOSTIC_SCHEMA = 2
 
 
 def python_in_venv():
@@ -98,7 +99,7 @@ def health_matches_current_bridge(payload):
         return False
     return (payload.get("host_version") == HOST_VERSION
             and reported_path == (HOST_DIR / "bridge.py").resolve()
-            and payload.get("diagnostic_schema") == 1)
+            and payload.get("diagnostic_schema") == DIAGNOSTIC_SCHEMA)
 
 
 def recorded_pid():
