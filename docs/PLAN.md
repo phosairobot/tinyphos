@@ -1,5 +1,19 @@
 # Implementation plan
 
+## Milestone 4 — Interactive Agent Companion
+
+### M4.1 — Permission request prototype
+
+- [ ] Keep permission responses behind each agent's native permission policy; no integration may silently grant or broaden access.
+- [x] Verify Claude Code and Codex native `PermissionRequest` hooks. Both expose allow/deny decisions, but that makes a hook a security-sensitive decision surface.
+- [x] Define a capability-gated, correlated bidirectional USB message design in [INTERACTIVE_COMPANION.md](INTERACTIVE_COMPANION.md); retain v1 `hello` and `set_state` unchanged.
+- [x] Add an isolated Control Center prototype with simulated requests, request/session IDs, one pending request, expiry, cancellation and separate explicit confirmation.
+- [ ] Implement capability-gated Wio display and 5-way joystick interaction after protocol/API review and physical interaction design.
+- [ ] Add end-to-end hook → approval response validation without weakening user, project, sandbox or managed policy.
+- [ ] Hardware validate request rendering, joystick debounce, cancellation, timeout, normal eyes/IMU/buzzer/lifecycle and old-host/old-firmware interoperability.
+
+The current prototype is intentionally host-only. It does not communicate with the Wio or either agent and its displayed choice is not an approval.
+
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 
 - [x] Support MANUAL, CLAUDE CODE, CODEX and AUTO modes through one host bridge and one USB connection.

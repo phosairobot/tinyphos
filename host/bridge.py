@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from lifecycle import AgentLifecycleManager, default_mode_config_path
 from integrations.claude_code.event_mapper import normalize_claude_event
 from integrations.codex.event_mapper import normalize_codex_event
+from permission_demo import PermissionDemo
 from serial_ports import choose_port, enumerate_ports
 
 try:
@@ -445,6 +446,7 @@ lifecycle = AgentLifecycleManager(
     log_event=bridge.log,
 )
 bridge.lifecycle = lifecycle
+permission_demo = PermissionDemo()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -496,6 +498,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/v1/session": self._json(200, {"token": bridge.token})
         elif self.path == "/api/v1/devices": self._json(200, {"devices": bridge.ports()})
         elif self.path == "/api/v1/status": self._json(200, bridge.status())
+        elif self.path == "/api/v1/permission-demo": self._json(200, permission_demo.status())
         else: self._json(404, {"error": "not found"})
 
     def do_POST(self):
@@ -510,6 +513,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict): raise ValueError("JSON object required")
+            if self.path == "/api/v1/permission-demo":
+                action = body.get("action")
+                if action == "create" and set(body) == {"action"}:
+                    result = permission_demo.create()
+                elif action == "select" and set(body) == {"action", "request_id", "choice"}:
+                    result = permission_demo.select(body["request_id"], body["choice"])
+                elif action == "confirm" and set(body) == {"action", "request_id"}:
+                    result = permission_demo.confirm(body["request_id"])
+                elif action == "cancel" and set(body) == {"action", "request_id"}:
+                    result = permission_demo.cancel(body["request_id"])
+                else:
+                    raise ValueError("invalid permission demo action")
+                self._json(200, result)
+                return
             if self.path == "/api/v1/events":
                 source = body.get("source")
                 event = normalize_codex_event(body) if source == "codex" else normalize_claude_event(body)
