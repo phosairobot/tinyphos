@@ -35,6 +35,14 @@ int main() {
   assert(serialProtocolParse(permission,std::strlen(permission),message));
   assert(message.hasRequestId && message.hasSessionId && message.hasAgent && message.hasDescription && message.hasExpires);
   assert(std::strcmp(message.requestId,"req-7")==0 && message.expiresInSeconds==45);
+  const char* scopedPermission="{\"v\":1,\"id\":\"usb-9\",\"type\":\"permission_request\",\"request_id\":\"req-9\",\"session_id\":\"sess-2\",\"agent\":\"CLAUDE_CODE\",\"operation\":\"Read: src/main.py\",\"project\":\"sample\",\"description\":\"Read: src/main.py\",\"expires_in_s\":40}";
+  assert(serialProtocolParse(scopedPermission,std::strlen(scopedPermission),message));
+  assert(message.hasOperation && message.hasProject);
+  assert(std::strcmp(message.operation,"Read: src/main.py")==0 && std::strcmp(message.project,"sample")==0);
+  const char* oversizedOperation="{\"v\":1,\"id\":\"usb-9\",\"type\":\"permission_request\",\"operation\":\"1234567890123456789012345678901234567890\"}";
+  assert(!serialProtocolParse(oversizedOperation,std::strlen(oversizedOperation),message));
+  const char* oversizedProject="{\"v\":1,\"id\":\"usb-9\",\"type\":\"permission_request\",\"project\":\"12345678901234567890\"}";
+  assert(!serialProtocolParse(oversizedProject,std::strlen(oversizedProject),message));
   const char* duplicateRequest="{\"v\":1,\"id\":\"usb-8\",\"type\":\"permission_request\",\"request_id\":\"a\",\"request_id\":\"b\",\"session_id\":\"s\"}";
   assert(!serialProtocolParse(duplicateRequest,std::strlen(duplicateRequest),message));
   const char* version2="{\"v\":2,\"id\":\"h2\",\"type\":\"hello\"}";

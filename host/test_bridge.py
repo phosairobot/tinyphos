@@ -16,13 +16,14 @@ class FakeSerial:
     instances = []
 
     def __init__(self, respond=True, ack_delay=0.0, wrong_id=False, wrong_state=False,
-                 agent_capable=False, firmware=None):
+                 agent_capable=False, scope_display=False, firmware=None):
         self.is_open = True
         self.respond = respond
         self.ack_delay = ack_delay
         self.wrong_id = wrong_id
         self.wrong_state = wrong_state
         self.agent_capable = agent_capable
+        self.scope_display = scope_display
         self.firmware = firmware or ("0.9.0-agent-display" if agent_capable else "0.5.0-lifecycle")
         self.rx = queue.Queue()
         self.writes = []
@@ -38,6 +39,8 @@ class FakeSerial:
                      "type": "ack", "device": "tinyPhos", "firmware": self.firmware}
             if request["type"] == "hello" and self.agent_capable:
                 reply["capabilities"] = ["agent_identity", "permission_ui"]
+                if self.scope_display:
+                    reply["capabilities"].append("permission_scope_display")
             if request["type"] == "permission_request":
                 reply["permission_request"] = True
             if request["type"] == "permission_cancel":
@@ -86,6 +89,7 @@ class BridgeTests(unittest.TestCase):
 
     def make_device(self, **kwargs):
         self.device = FakeSerial(agent_capable=getattr(self, "agent_capable", False),
+                                 scope_display=getattr(self, "scope_display_capable", False),
                                  firmware=getattr(self, "fake_firmware", None))
         return self.device
 
@@ -230,10 +234,21 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(self.bridge.status()["agent_identity_supported"])
         self.assertEqual(self.bridge.status()["hello_capabilities_received"], ["agent_identity", "permission_ui"])
         self.assertEqual(self.bridge.status()["hello_capabilities_recognized"], ["agent_identity", "permission_ui"])
+        self.assertFalse(self.bridge.permission_scope_display_supported)
         codex = self.bridge.set_state("THINKING", 1, agent="CODEX")
         claude = self.bridge.set_state("THINKING", 1, agent="CLAUDE_CODE")
         self.assertEqual(codex["agent"], "CODEX")
         self.assertEqual(claude["agent"], "CLAUDE_CODE")
+
+    def test_scope_display_capability_is_recognized_only_when_firmware_advertises_it(self):
+        self.fake_firmware = "0.9.2-interactive-companion"
+        self.agent_capable = True
+        self.scope_display_capable = True
+        self.connect()
+        self.assertTrue(self.bridge.permission_ui_supported)
+        self.assertTrue(self.bridge.permission_scope_display_supported)
+        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"],
+                         ["agent_identity", "permission_ui", "permission_scope_display"])
 
     def test_reconnect_clears_previous_firmware_capabilities(self):
         self.agent_capable = True

@@ -7,16 +7,20 @@ import threading
 import time
 from collections import deque
 
-SAFE_OPERATION_LABELS = {"Bash: printf tinyPhos-approval-test"}
+from integrations.claude_code.permission_classifier import (
+    classification_is_supported, operation_matches_classification,
+)
 
 
 class PermissionApprovalManager:
     def __init__(self, send_request, send_cancel, is_connected, capability_supported,
-                 preference_path, log=None, timeout_seconds=40):
+                 preference_path, log=None, timeout_seconds=40,
+                 scope_display_supported=lambda: True):
         self._send_request = send_request
         self._send_cancel = send_cancel
         self._is_connected = is_connected
         self._capability_supported = capability_supported
+        self._scope_display_supported = scope_display_supported
         self._preference_path = preference_path
         self._log = log
         self._timeout_seconds = max(1, min(40, int(timeout_seconds)))
@@ -24,7 +28,8 @@ class PermissionApprovalManager:
         self._active = None
         self._completed_order = deque()
         self._last = {"outcome": "NONE", "request_id": None, "session_id": None,
-                      "description": None, "started_at": None, "duration_ms": None}
+                      "description": None, "operation": None, "project": None,
+                      "started_at": None, "duration_ms": None}
         self._completed_ids = set()
 
     def _prefs(self):
@@ -56,6 +61,7 @@ class PermissionApprovalManager:
                 result.update({
                     "outcome": "PENDING", "request_id": pending["request_id"],
                     "session_id": pending["session_id"], "description": pending["description"],
+                    "operation": pending["operation"], "project": pending["project"],
                     "started_at": pending["started_at"],
                     "remaining_seconds": max(0, int(pending["deadline"] - time.monotonic())),
                 })
@@ -66,6 +72,7 @@ class PermissionApprovalManager:
                 "installed_project_count": (len(preferences.get("claude_permission_projects", []))
                                             if isinstance(preferences.get("claude_permission_projects", []), list) else 0),
                 "firmware_supported": bool(self._capability_supported()),
+                "scope_display_supported": bool(self._scope_display_supported()),
                 "device_connected": bool(self._is_connected()),
                 "pending": bool(pending),
             })
@@ -81,7 +88,10 @@ class PermissionApprovalManager:
         if not self._capability_supported() or not self._is_connected():
             self._record(request, "DEVICE_UNAVAILABLE")
             return {"decision": None, "outcome": "DEVICE_UNAVAILABLE"}
-        if (not self._valid_request(request) or request["description"] not in SAFE_OPERATION_LABELS):
+        if not self._scope_display_supported():
+            self._record(request, "DISPLAY_UNSUPPORTED")
+            return {"decision": None, "outcome": "DISPLAY_UNSUPPORTED"}
+        if not self._valid_request(request):
             self._record(request, "INVALID_REQUEST")
             return {"decision": None, "outcome": "INVALID_REQUEST"}
 
@@ -97,12 +107,12 @@ class PermissionApprovalManager:
                 return {"decision": None, "outcome": "BUSY"}
             self._active = pending
             self._last = {key: pending.get(key) for key in (
-                "request_id", "session_id", "description", "started_at")}
+                "request_id", "session_id", "description", "operation", "project", "started_at")}
             self._last.update({"outcome": "PENDING", "duration_ms": None})
 
         try:
             device_request = {key: pending[key] for key in (
-                "request_id", "session_id", "agent", "description")}
+                "request_id", "session_id", "agent", "description", "operation", "project")}
             device_request["expires_in_s"] = self._timeout_seconds
             self._send_request(device_request)
         except Exception as exc:
@@ -155,6 +165,11 @@ class PermissionApprovalManager:
                 and re.fullmatch(r"cc-[0-9a-f]{20}", request["session_id"]) is not None
                 and isinstance(request.get("lifecycle_session_id"), str)
                 and re.fullmatch(r"cc-[0-9a-f]{24}", request["lifecycle_session_id"]) is not None
+                and classification_is_supported(request.get("classification"))
+                and operation_matches_classification(request.get("classification"), request.get("operation"))
+                and request.get("description") == request.get("operation")
+                and isinstance(request.get("project"), str)
+                and re.fullmatch(r"[A-Za-z0-9_.-]{1,19}", request["project"]) is not None
                 and isinstance(request.get("description"), str)
                 and isinstance(request.get("project_root"), str)
                 and type(request.get("expires_in_s")) is int
@@ -246,7 +261,8 @@ class PermissionApprovalManager:
         self._last = {
             "outcome": outcome, "request_id": request.get("request_id"),
             "session_id": request.get("session_id"),
-            "description": request.get("description"),
+            "description": request.get("description"), "operation": request.get("operation"),
+            "project": request.get("project"),
             "started_at": time.strftime("%H:%M:%S"),
             "duration_ms": int(max(0, time.monotonic() - started) * 1000) if started else None,
         }

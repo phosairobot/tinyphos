@@ -46,7 +46,9 @@ class MockUsb:
 class ClaudePermissionIntegrationTests(unittest.TestCase):
     def test_native_fixture_to_mock_usb_and_exact_harmless_operation(self):
         with tempfile.TemporaryDirectory(prefix="tinyPhos approval café ") as temporary:
-            project = Path(temporary).resolve()
+            project = Path(temporary).resolve() / "sample"
+            project.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=project, check=True)
             settings = permission_install.install_project(project)
             self.assertTrue(settings["verified"])
             self.assertTrue((project / ".claude" / "settings.local.json").is_file())
@@ -60,8 +62,9 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
             device.ser = usb
             device.port = "MOCK-USB"
             device.state = "CONNECTED"
-            device.firmware = "0.9.1-interactive-companion"
+            device.firmware = "0.9.2-interactive-companion"
             device.permission_ui_supported = True
+            device.permission_scope_display_supported = True
             device.generation = 1
             device.timeout_seconds = 2
             device._reader_stop = threading.Event()
@@ -73,16 +76,18 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                 send_cancel=device.send_permission_cancel,
                 is_connected=device.is_connected,
                 capability_supported=lambda: device.permission_ui_supported,
-                preference_path=prefs, timeout_seconds=3)
+                preference_path=prefs, timeout_seconds=3,
+                scope_display_supported=lambda: device.permission_scope_display_supported)
             device.permission_event_handler = manager.handle_device_message
             demo = bridge_module.PermissionDemo()
 
             fixture = {
                 "session_id": "disposable-claude-session",
+                "cwd": str(project),
                 "hook_event_name": "PermissionRequest",
                 "tool_name": "Bash",
-                "tool_input": {"command": "printf tinyPhos-approval-test",
-                               "description": "native descriptive field is not forwarded"},
+                "tool_input": {"command": "git status --short",
+                               "description": "Check the working tree"},
                 "permission_suggestions": [{"type": "addRules", "rules": []}],
             }
             normalized = permission_adapter.normalize_request(fixture, project)
@@ -109,6 +114,11 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                                         if json.loads(wire).get("type") == "permission_request")
                     self.assertEqual(request_wire["request_id"], normalized["request_id"])
                     self.assertEqual(request_wire["session_id"], normalized["session_id"])
+                    self.assertEqual(request_wire["operation"], "git status --short")
+                    self.assertEqual(request_wire["project"], "sample")
+                    self.assertNotIn("description", request_wire)
+                    self.assertLessEqual(len(next(wire for wire in usb.writes
+                                                  if json.loads(wire).get("type") == "permission_request").rstrip()), 255)
                     response = {"v": 1, "id": "perm-" + normalized["request_id"],
                                 "type": "permission_response", "request_id": normalized["request_id"],
                                 "session_id": normalized["session_id"], "choice": "allow_once"}
@@ -118,9 +128,9 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                     decoded = json.loads(result[0])
                     decision = decoded["hookSpecificOutput"]["decision"]
                     self.assertEqual(decision, {"behavior": "allow"})
-                    operation = subprocess.run(["printf", "tinyPhos-approval-test"], cwd=project,
+                    operation = subprocess.run(["git", "status", "--short"], cwd=project,
                                                capture_output=True, text=True, check=True)
-                    self.assertEqual(operation.stdout, "tinyPhos-approval-test")
+                    self.assertIn(".claude/", operation.stdout)
                     self.assertFalse(manager.status()["pending"])
                     self.assertTrue(any(json.loads(wire).get("type") == "ack"
                                         and json.loads(wire).get("id") == response["id"]

@@ -56,6 +56,8 @@ jobs:
           /tmp/tinyphos-agent-display-tests
           c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/graphics test/test_eye_expressions.cpp src/graphics/EyeRenderer.cpp src/graphics/EyeExpressionController.cpp src/agent/AgentVisualProfiles.cpp -o /tmp/tinyphos-eye-expression-tests
           /tmp/tinyphos-eye-expression-tests
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude -Isrc/graphics test/test_permission_screen.cpp src/graphics/PermissionScreen.cpp -o /tmp/tinyphos-permission-screen-tests
+          /tmp/tinyphos-permission-screen-tests
           c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks test/test_buzzer_controller.cpp src/audio/BuzzerController.cpp src/audio/SoundProfiles.cpp src/agent/AgentStateMachine.cpp -o /tmp/tinyphos-audio-tests
           /tmp/tinyphos-audio-tests
           c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itest/mocks -Iinclude test/test_button_controller.cpp src/input/ButtonController.cpp -o /tmp/tinyphos-button-tests

@@ -9,7 +9,7 @@ import tempfile
 from generate_eye_previews import read_ppm, write_png
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "docs" / "previews" / "interactive-companion-m4.2.png"
+OUTPUT = ROOT / "docs" / "previews" / "interactive-companion-m4.3b.png"
 
 
 def main():

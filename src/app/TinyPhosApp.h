@@ -59,6 +59,7 @@ class TinyPhosApp {
   bool rawNeutralCaptured_=false,rawCalibrationPending_=false,motionInitialized_=false,serialScanDumped_=false;
   bool remoteProfileActive_=false;
   char permissionRequestId_[25]{},permissionSessionId_[25]{},permissionDescription_[65]{};
+  char permissionOperation_[40]{},permissionProject_[20]{};
   AgentIdentity displayAgent_=AgentIdentity::TinyPhos;
   AgentIdentity permissionAgent_=AgentIdentity::TinyPhos;
   uint8_t permissionSelected_=2;

@@ -4,6 +4,7 @@
 #include "../audio/SoundProfiles.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace {
 const uint16_t Colors[]={TFT_CYAN,TFT_BLUE,TFT_GREEN,TFT_MAGENTA,TFT_ORANGE};
@@ -67,11 +68,21 @@ bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
   }
   if (mode_!=DiagnosticMode::Normal) return false;
   if (permissionActive()) return false;
+  if (message.descriptionTruncated || (message.hasOperation!=message.hasProject)) return false;
   AgentIdentity agent;
   if (!parseAgentIdentity(message.agent,agent) || agent==AgentIdentity::TinyPhos || agent==AgentIdentity::Auto) return false;
+  const char* operation=message.hasOperation?message.operation:(message.hasDescription?message.description:"Review on Computer");
+  const char* project=message.hasProject?message.project:"Control Center";
+  if (!*operation || !*project || strlen(operation)>39 || strlen(project)>19) return false;
+  for (const unsigned char* p=reinterpret_cast<const unsigned char*>(operation);*p;p++)
+    if (*p<32 || *p>=127) return false;
+  for (const unsigned char* p=reinterpret_cast<const unsigned char*>(project);*p;p++)
+    if (*p<32 || *p>=127) return false;
   strncpy(permissionRequestId_,message.requestId,sizeof(permissionRequestId_)-1);
   strncpy(permissionSessionId_,message.sessionId,sizeof(permissionSessionId_)-1);
-  strncpy(permissionDescription_,message.hasDescription?message.description:"Permission requested",sizeof(permissionDescription_)-1);
+  strncpy(permissionDescription_,message.hasDescription?message.description:operation,sizeof(permissionDescription_)-1);
+  strncpy(permissionOperation_,operation,sizeof(permissionOperation_)-1);
+  strncpy(permissionProject_,project,sizeof(permissionProject_)-1);
   permissionAgent_=agent;
   permissionSelected_=2; // Review on Computer is always the safe default.
   permissionExpiresAt_=millis()+static_cast<uint32_t>(message.expiresInSeconds)*1000UL;
@@ -87,6 +98,7 @@ void TinyPhosApp::closePermission(bool sendCancel) {
   if (sendCancel) transport_.sendPermissionCancel(permissionRequestId_,permissionSessionId_);
   displayMode_=DisplayMode::Normal;
   permissionRequestId_[0]=permissionSessionId_[0]=permissionDescription_[0]='\0';
+  permissionOperation_[0]=permissionProject_[0]='\0';
   eyes_.clearAndInvalidate();
   eyes_.update(millis());
   agentDisplay_.setAgent(displayAgent_);
@@ -95,7 +107,7 @@ void TinyPhosApp::closePermission(bool sendCancel) {
 }
 
 void TinyPhosApp::drawPermissionScreen() {
-  PermissionScreen::draw(display_,permissionAgent_,permissionDescription_,permissionSelected_);
+  PermissionScreen::draw(display_,permissionAgent_,permissionProject_,permissionOperation_,permissionSelected_);
 }
 
 bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent) {

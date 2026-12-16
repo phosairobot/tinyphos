@@ -14,9 +14,10 @@ class PermissionAdapterTests(unittest.TestCase):
         self.project = Path(self.temp.name)
         self.fixture = {
             "session_id": "claude-session-fixture",
+            "cwd": str(self.project.resolve()),
             "hook_event_name": "PermissionRequest",
             "tool_name": "Bash",
-            "tool_input": {"command": "printf tinyPhos-approval-test",
+            "tool_input": {"command": "git status --short",
                            "description": "ignored user-provided description"},
             "permission_suggestions": [{"type": "addRules", "rules": []}],
         }
@@ -28,7 +29,10 @@ class PermissionAdapterTests(unittest.TestCase):
         request = normalize_request(self.fixture, self.project)
         self.assertEqual(request["source"], "claude-code")
         self.assertEqual(request["agent"], "CLAUDE_CODE")
-        self.assertEqual(request["description"], "Bash: printf tinyPhos-approval-test")
+        self.assertEqual(request["classification"], "git_status_short")
+        self.assertEqual(request["operation"], "git status --short")
+        self.assertEqual(request["description"], request["operation"])
+        self.assertEqual(request["project"], self.project.name)
         self.assertEqual(request["session_id"], "cc-" + lifecycle_session_alias("claude-session-fixture")[3:23])
         self.assertEqual(len(request["session_id"]), 23)
         self.assertEqual(len(request["lifecycle_session_id"]), 27)
@@ -40,16 +44,71 @@ class PermissionAdapterTests(unittest.TestCase):
 
     def test_unsupported_ambiguous_sensitive_or_expanded_requests_abstain(self):
         for change in (
-            {"tool_name": "Read"},
-            {"tool_input": {"command": "printf $SECRET"}},
-            {"tool_input": {"command": "printf tinyPhos-approval-test; touch x"}},
-            {"tool_input": {"command": "printf tinyPhos-approval-test", "cwd": "/tmp"}},
+            {"tool_input": {"command": "git status --short && touch x"}},
+            {"tool_input": {"command": "git -C /tmp status --short"}},
+            {"tool_input": {"command": "git diff --stat", "timeout": 3000}},
+            {"cwd": "/tmp"},
+            {"tool_name": "Write", "tool_input": {"file_path": "src/main.py", "content": "..."}},
         ):
             fixture = dict(self.fixture)
             fixture.update(change)
             self.assertIsNone(normalize_request(fixture, self.project))
         self.assertIsNone(normalize_request([], self.project))
         self.assertIsNone(normalize_request(self.fixture, self.project / "missing"))
+
+    def test_source_read_classification_requires_full_non_sensitive_in_project_path(self):
+        source = self.project / "src" / "app.py"
+        source.parent.mkdir()
+        source.write_text("print('local source')", encoding="utf-8")
+        fixture = {**self.fixture, "tool_name": "Read",
+                   "tool_input": {"file_path": str(source)}}
+        request = normalize_request(fixture, self.project)
+        self.assertEqual(request["classification"], "read_source_file")
+        self.assertEqual(request["operation"], "Read: src/app.py")
+        self.assertEqual(request["project"], self.project.name)
+
+        secret = self.project / ".env"
+        secret.write_text("SECRET=not-forwarded", encoding="utf-8")
+        fixture["tool_input"] = {"file_path": str(secret)}
+        self.assertIsNone(normalize_request(fixture, self.project))
+        fixture["tool_input"] = {"file_path": str(self.project.parent / "outside.py")}
+        self.assertIsNone(normalize_request(fixture, self.project))
+
+        scoped_fixture = {**fixture, "tool_input": {"file_path": str(source), "offset": 4, "limit": 12}}
+        scoped = normalize_request(scoped_fixture, self.project)
+        self.assertEqual(scoped["operation"], "Read: src/app.py L4-15")
+
+        credentials = self.project / "config" / "credentials.txt"
+        credentials.parent.mkdir()
+        credentials.write_text("never forward", encoding="utf-8")
+        fixture["tool_input"] = {"file_path": str(credentials)}
+        self.assertIsNone(normalize_request(fixture, self.project))
+
+    def test_bash_allowlist_rejects_shell_operators_arguments_and_other_working_directories(self):
+        for command in (
+            "git status --short; rm -rf .",
+            "git status --short && cat .env",
+            "git status --short /tmp",
+            "git config --list",
+            "python -m pytest",
+        ):
+            fixture = {**self.fixture, "tool_input": {"command": command}}
+            self.assertIsNone(normalize_request(fixture, self.project))
+        nested = self.project / "nested"
+        nested.mkdir()
+        fixture = {**self.fixture, "cwd": str(nested)}
+        self.assertIsNone(normalize_request(fixture, self.project))
+
+    def test_long_operation_or_unrepresentable_project_abstains_instead_of_truncating(self):
+        deep = self.project / "src" / ("a" * 32 + ".py")
+        deep.parent.mkdir(exist_ok=True)
+        deep.write_text("pass", encoding="utf-8")
+        fixture = {**self.fixture, "tool_name": "Read",
+                   "tool_input": {"file_path": str(deep)}}
+        self.assertIsNone(normalize_request(fixture, self.project))
+        long_project = self.project / "this-project-name-will-not-fit"
+        long_project.mkdir()
+        self.assertIsNone(normalize_request(self.fixture, long_project))
 
     def test_only_explicit_physical_allow_or_deny_produce_native_decisions(self):
         allow = json.loads(decision_output({"decision": "ALLOW_ONCE"}))

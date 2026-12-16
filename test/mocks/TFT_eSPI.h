@@ -21,8 +21,12 @@ class TFT_eSPI {
   void fillTriangle(int32_t,int32_t,int32_t,int32_t,int32_t,int32_t,uint32_t) { ++triangles; }
   void setTextColor(uint16_t,uint16_t) {}
   int16_t textWidth(const char* text,uint8_t font=1) const { return static_cast<int16_t>((text?strlen(text):0)*(font==2?12:6)); }
-  int16_t drawString(const char*,int32_t,int32_t,uint8_t=1) { ++strings; return 0; }
+  int16_t drawString(const char* text,int32_t x,int32_t y,uint8_t=1) {
+    if (strings<16) { strncpy(drawnText[strings],text?text:"",sizeof(drawnText[strings])-1); drawnY[strings]=y; }
+    ++strings; lastTextX=x; return 0;
+  }
   int32_t lastRectX=0,lastRectY=0,lastRectW=0,lastRectH=0;
+  int32_t lastTextX=0; char drawnText[16][128]{}; int32_t drawnY[16]{};
   uint32_t fullScreenFills=0,rectFills=0,ellipseFills=0,roundRectFills=0,circleFills=0,circleDraws=0,roundRectDraws=0,lines=0,triangles=0,spritePushes=0,strings=0;
 };
 

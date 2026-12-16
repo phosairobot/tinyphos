@@ -22,8 +22,9 @@ int main(int argc,char** argv) {
     eyes.setExpression(toEyeExpression(profile.futureExpression)); eyes.setGaze(-0.2f,0.1f);
     testNow+=40; eyes.update(testNow);
     AgentDisplay chrome; chrome.setAgent(agents[a]); chrome.setState(AgentState::WORKING,profile.orbitColor565()); chrome.begin(display);
-    PermissionScreen::draw(display,agents[a],"Simulated tool permission request",selected);
-    if (selected==2 && display.pixelAt(38,151)==TFT_BLACK) return 3;
+    display.fillScreen(TFT_BLACK); // The application clears once when entering PERMISSION mode.
+    PermissionScreen::draw(display,agents[a],"tinyphos","git status --short",selected);
+    if (selected==2 && display.pixelAt(40,160)==TFT_BLACK) return 3;
     char path[512];
     snprintf(path,sizeof(path),"%s/%u_%u.ppm",argv[1],a,selected);
     if (!display.writePpm(path)) return 4;

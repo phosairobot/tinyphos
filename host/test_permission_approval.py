@@ -31,7 +31,9 @@ class PermissionApprovalTests(unittest.TestCase):
     def request(self, rid="p-0123456789abcde", sid="cc-01234567890123456789"):
         return {"source": "claude-code", "request_id": rid, "session_id": sid,
                 "lifecycle_session_id": "cc-012345678901234567890123",
-                "agent": "CLAUDE_CODE", "description": "Bash: printf tinyPhos-approval-test",
+                "agent": "CLAUDE_CODE", "description": "git status --short",
+                "classification": "git_status_short", "operation": "git status --short",
+                "project": Path(self.root).name,
                 "expires_in_s": 40, "project_root": self.root}
 
     def send_request(self, data):

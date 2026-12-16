@@ -12,14 +12,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+try:
+    from .permission_classifier import classify_permission
+except ImportError:  # adapter is also executed directly as a hook script
+    from permission_classifier import classify_permission
 
 MAX_STDIN = 2 * 1024 * 1024
 HTTP_TIMEOUT_SECONDS = 75
 DEFAULT_BRIDGE = "http://127.0.0.1:8765"
 HOOK_EVENT = "PermissionRequest"
-SAFE_COMMANDS = {
-    "printf tinyPhos-approval-test": "Bash: printf tinyPhos-approval-test",
-}
 
 
 def session_alias(raw_session_id):
@@ -42,28 +43,22 @@ def normalize_request(payload, project_root):
     if (not isinstance(raw_session, str) or not raw_session.strip() or len(raw_session) > 256
             or any(ord(char) < 32 for char in raw_session)):
         return None
-    if tool_name != "Bash" or not isinstance(tool_input, dict):
+    if not isinstance(tool_input, dict):
         return None
-    if set(tool_input) - {"command", "description"}:
+    classified = classify_permission(payload, project_root)
+    if classified is None:
         return None
-    command = tool_input.get("command")
-    label = SAFE_COMMANDS.get(command) if isinstance(command, str) else None
-    if not label or len(label) > 39 or not label.isascii():
-        return None
-    try:
-        project = Path(project_root).expanduser().resolve(strict=True)
-    except (OSError, RuntimeError, TypeError, ValueError):
-        return None
-    if not project.is_dir():
-        return None
+    project = Path(project_root).expanduser().resolve(strict=True)
+    label = classified["operation"]
     return {
         "source": "claude-code",
-        # Firmware reserves seven characters for the longest async event prefix
-        # ("cancel-") inside its 25-byte ID field. Keep this ID at 17 chars.
         "request_id": "p-" + secrets.token_hex(8)[:15],
         "session_id": session_alias(raw_session.strip()),
         "lifecycle_session_id": lifecycle_session_alias(raw_session.strip()),
         "agent": "CLAUDE_CODE",
+        "classification": classified["classification"],
+        "project": classified["project"],
+        "operation": label,
         "description": label,
         "expires_in_s": 40,
         "project_root": str(project),

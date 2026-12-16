@@ -58,14 +58,14 @@ Open the Control Center and use **Simulate Permission Request**. For dashboard-o
 
 ## Compatibility and limitations
 
-- Firmware reports `permission_ui` in hello capabilities. New hosts send permission messages only when that capability is present. Older firmware remains usable for lifecycle and identity; older hosts ignore the extra capability and continue existing messages unchanged.
+- Firmware reports `permission_ui` in hello capabilities. M4.3b firmware 0.9.2 adds `permission_scope_display`; native approval requires this capability so the Wio can show the complete operation and project. The display-only simulator continues to work with earlier permission UI firmware. Older firmware remains usable for lifecycle and identity; older hosts ignore the extra capability and continue existing messages unchanged.
 - Host tests use a mocked serial port. They validate message routing and ACK correlation, not physical USB timing or switch behavior.
 - The user confirmed the M4.2 physical Wio interaction works. That validation does not cover the M4.3 native Claude Code approval hook, which still needs a separate hardware check.
 - A physical disconnect while the bridge is still running sends a correlated `permission_cancel` before closing when possible. Abrupt cable removal or host crash cannot send a cancel; the on-device deadline clears the simulated prompt and no approval is produced.
 - Native hooks can return decisions, but that does not make an external device automatically safe or authorized. Hook trust, user confirmation, enterprise policy, sandboxing, and normal agent authorization remain authoritative.
 - Codex IDE and desktop support depends on their loading the same local hooks in a trusted environment. This project has not validated permission decisions in those surfaces.
 - tinyPhos does not start Codex App Server or replace the Codex client.
-- The M4.3 Claude Code adapter forwards only a fixed generic label, opaque IDs, and limited routing metadata for one exact harmless Bash command. All other requests abstain to Claude Code. See the dedicated guide for its limitations and remaining validation.
+- The M4.3b Claude Code adapter forwards only classified read-only operation labels, project names, opaque IDs, and limited routing metadata. Writes, arbitrary shell, and unsupported or truncated scopes abstain to Claude Code. See the dedicated guide for the classifier's supported operations and remaining validation.
 
 ## Hardware validation checklist
 

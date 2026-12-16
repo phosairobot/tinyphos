@@ -21,10 +21,12 @@ Host sends:
 Wio replies:
 
 ```json
-{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.9.0-agent-display","capabilities":["agent_identity"]}
+{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.9.2-interactive-companion","capabilities":["agent_identity","permission_ui","permission_scope_display"]}
 ```
 
 Older firmware omits `capabilities`; hosts continue to use state-only commands. New hosts accept those legacy handshakes and report that display identity is unavailable while state control remains supported.
+
+`permission_ui` advertises the M4.2 simulator screen. `permission_scope_display` is advertised by firmware 0.9.2 and additionally guarantees that host-supplied `operation` and `project` strings are shown without truncation. Native interactive approvals are sent only when this capability was recognized in the current hello ACK.
 
 The host sends one `hello` per Connect action and waits for the matching ACK; the dashboard's Hello button starts one manual retry. Firmware retains heartbeat and status support for protocol compatibility, but this host does not send those commands. A partial hello or absent host never blocks the application loop. The NORMAL screen shows only the selected agent and the lifecycle icon alongside the eyes.
 
@@ -71,6 +73,16 @@ Unknown or missing state names return `INVALID_STATE` and leave the current stat
 The firmware deduplicates the most recent eight request IDs. A duplicate accepted `set_state` returns an ACK with the cached state and `duplicate:true`; it does not apply the state again. The localhost host API `POST /api/v1/state` returns success only after the matching state ACK. See `docs/USB_SETUP.md`.
 
 ## Firmware command support
+
+### Permission UI (M4.2 / M4.3b)
+
+A permission request is capability-gated and does not change lifecycle state. The M4.2 simulator form uses `description`; M4.3b uses explicit `operation` and `project` fields, each bounded to the exact display capacity. The host excludes the legacy `description` field on structured requests to keep the command within the firmware's 255-byte line limit:
+
+```json
+{"v":1,"id":"p1","type":"permission_request","request_id":"p-0123456789abcde","session_id":"cc-01234567890123456789","agent":"CLAUDE_CODE","operation":"git status --short","project":"tinyphos","expires_in_s":40}
+```
+
+The Wio displays agent, project directory name, and operation, with Review on Computer selected by default. The user must confirm a choice with the joystick center press. An asynchronous `permission_response` or `permission_cancel` echoes both request and session IDs and requires an ACK using the event ID. The host does not treat display or request ACKs as an approval. See [Claude interactive approval](CLAUDE_INTERACTIVE_APPROVAL.md) for the local classifier, native hook behavior, and supported scopes. Firmware without `permission_scope_display` remains compatible with lifecycle and the older display-only simulator but is not eligible for native approval.
 
 Firmware commands include `hello`, `heartbeat`, `get_status`, and `set_state`. The host issues hello during Connect. State commands follow manual input, lifecycle events, or a selected-agent change. A new hello starts a new dedupe session. Invalid JSON, unsupported protocol versions, missing handshake, unknown message types, RX overflow, partial-line timeout, and response queue overflow are handled without resetting the firmware.
 

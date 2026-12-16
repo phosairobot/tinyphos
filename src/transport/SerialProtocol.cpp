@@ -112,29 +112,37 @@ bool serialProtocolParse(const char* json,size_t length,SerialProtocolMessage& o
   memset(&out,0,sizeof(out)); out.version=-1;
   Parser p={json,length,0}; p.ws(); if (p.pos>=p.length||p.text[p.pos++]!='{') return false;
   bool haveId=false,haveType=false,haveVersion=false,haveState=false,haveAgent=false;
-  bool haveRequestId=false,haveSessionId=false,haveDescription=false,haveChoice=false,haveExpires=false;
+  bool haveRequestId=false,haveSessionId=false,haveDescription=false,haveOperation=false,haveProject=false;
+  bool haveChoice=false,haveExpires=false;
   p.ws(); if (p.pos<p.length&&p.text[p.pos]=='}') return false;
   for (;;) {
     char key[24]; if (!p.string(key,sizeof(key))) return false;
     p.ws(); if (p.pos>=p.length||p.text[p.pos++]!=':') return false; p.ws();
     if (!strcmp(key,"id") || !strcmp(key,"type") || !strcmp(key,"state") || !strcmp(key,"agent") ||
-        !strcmp(key,"request_id") || !strcmp(key,"session_id") || !strcmp(key,"description") || !strcmp(key,"choice")) {
+        !strcmp(key,"request_id") || !strcmp(key,"session_id") || !strcmp(key,"description") ||
+        !strcmp(key,"operation") || !strcmp(key,"project") || !strcmp(key,"choice")) {
       const bool isId=!strcmp(key,"id"), isType=!strcmp(key,"type"), isAgent=!strcmp(key,"agent");
       const bool isRequest=!strcmp(key,"request_id"), isSession=!strcmp(key,"session_id");
-      const bool isDescription=!strcmp(key,"description"), isChoice=!strcmp(key,"choice");
+      const bool isDescription=!strcmp(key,"description"), isOperation=!strcmp(key,"operation");
+      const bool isProject=!strcmp(key,"project"), isChoice=!strcmp(key,"choice");
       bool& present=isId?haveId:(isType?haveType:(isAgent?haveAgent:(!strcmp(key,"state")?haveState:
-        (isRequest?haveRequestId:(isSession?haveSessionId:(isDescription?haveDescription:haveChoice))))));
+        (isRequest?haveRequestId:(isSession?haveSessionId:(isDescription?haveDescription:
+        (isOperation?haveOperation:(isProject?haveProject:haveChoice))))))));
       char* dest=isId?out.id:(isType?out.type:(isAgent?out.agent:(!strcmp(key,"state")?out.state:
-        (isRequest?out.requestId:(isSession?out.sessionId:(isDescription?out.description:out.choice))))));
+        (isRequest?out.requestId:(isSession?out.sessionId:(isDescription?out.description:
+        (isOperation?out.operation:(isProject?out.project:out.choice))))))));
       const size_t cap=isId?sizeof(out.id):(isType?sizeof(out.type):(isAgent?sizeof(out.agent):(!strcmp(key,"state")?sizeof(out.state):
-        (isRequest?sizeof(out.requestId):(isSession?sizeof(out.sessionId):(isDescription?sizeof(out.description):sizeof(out.choice)))))));
+        (isRequest?sizeof(out.requestId):(isSession?sizeof(out.sessionId):(isDescription?sizeof(out.description):
+        (isOperation?sizeof(out.operation):(isProject?sizeof(out.project):sizeof(out.choice)))))))));
       bool truncated=false;
-      if (present || !p.string(dest,cap,!isId&&!isType&&!isAgent&&!isRequest&&!isSession&&!isChoice?&truncated:nullptr)) return false;
+      if (present || !p.string(dest,cap,!isId&&!isType&&!isAgent&&!isRequest&&!isSession&&!isOperation&&!isProject&&!isChoice?&truncated:nullptr)) return false;
       present=true;
       if (isAgent) out.hasAgent=true;
       else if (isRequest) out.hasRequestId=true;
       else if (isSession) out.hasSessionId=true;
-      else if (isDescription) out.hasDescription=true;
+      else if (isDescription) { out.hasDescription=true; out.descriptionTruncated=truncated; }
+      else if (isOperation) out.hasOperation=true;
+      else if (isProject) out.hasProject=true;
       else if (isChoice) out.hasChoice=true;
       else if (!isId && !isType) out.hasState=true;
     } else if (!strcmp(key,"expires_in_s")) {

@@ -23,8 +23,8 @@ CONTROL_LOCK = HOST_DIR / ".control.lock"
 LOG_FILE = HOST_DIR / "bridge.log"
 VENV = HOST_DIR / ".venv"
 CORE = ROOT / ".pio-core"
-HOST_VERSION = "0.12.0-interactive-approval"
-DIAGNOSTIC_SCHEMA = 4
+HOST_VERSION = "0.12.1-classified-approval"
+DIAGNOSTIC_SCHEMA = 5
 
 
 def python_in_venv():
