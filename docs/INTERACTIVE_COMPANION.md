@@ -1,5 +1,7 @@
 # Interactive Agent Companion — M4.1 / M4.2
 
+M4.3 adds a separate, opt-in Claude Code PermissionRequest adapter. See [Claude Code interactive approval](CLAUDE_INTERACTIVE_APPROVAL.md) for its restricted prototype scope, installation, and native security boundary. Codex remains lifecycle-only.
+
 ## Scope and security boundary
 
 M4.2 extends the Control Center simulator to the Wio Terminal. A simulated request can be sent to compatible firmware, navigated with the 5-way switch, and confirmed with the center press. The dashboard-only choice path remains available without hardware. All choices remain simulation results: they are never sent to Claude Code or Codex and cannot approve an agent action.
@@ -58,12 +60,12 @@ Open the Control Center and use **Simulate Permission Request**. For dashboard-o
 
 - Firmware reports `permission_ui` in hello capabilities. New hosts send permission messages only when that capability is present. Older firmware remains usable for lifecycle and identity; older hosts ignore the extra capability and continue existing messages unchanged.
 - Host tests use a mocked serial port. They validate message routing and ACK correlation, not physical USB timing or switch behavior.
-- Physical Wio behavior has not yet been validated. Display readability, switch mapping, USB response delivery/ACK, timing, and eye overlay behavior require the hardware checklist below.
+- The user confirmed the M4.2 physical Wio interaction works. That validation does not cover the M4.3 native Claude Code approval hook, which still needs a separate hardware check.
 - A physical disconnect while the bridge is still running sends a correlated `permission_cancel` before closing when possible. Abrupt cable removal or host crash cannot send a cancel; the on-device deadline clears the simulated prompt and no approval is produced.
 - Native hooks can return decisions, but that does not make an external device automatically safe or authorized. Hook trust, user confirmation, enterprise policy, sandboxing, and normal agent authorization remain authoritative.
 - Codex IDE and desktop support depends on their loading the same local hooks in a trusted environment. This project has not validated permission decisions in those surfaces.
 - tinyPhos does not start Codex App Server or replace the Codex client.
-- Permission request metadata may contain command/tool details in native input; any future adapter must discard those fields and forward only source, opaque IDs, and a generic request kind.
+- The M4.3 Claude Code adapter forwards only a fixed generic label, opaque IDs, and limited routing metadata for one exact harmless Bash command. All other requests abstain to Claude Code. See the dedicated guide for its limitations and remaining validation.
 
 ## Hardware validation checklist
 

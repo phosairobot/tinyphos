@@ -1,0 +1,256 @@
+"""One-shot, fail-closed routing for Claude Code PermissionRequest hooks."""
+from __future__ import annotations
+
+import secrets
+import re
+import threading
+import time
+from collections import deque
+
+SAFE_OPERATION_LABELS = {"Bash: printf tinyPhos-approval-test"}
+
+
+class PermissionApprovalManager:
+    def __init__(self, send_request, send_cancel, is_connected, capability_supported,
+                 preference_path, log=None, timeout_seconds=40):
+        self._send_request = send_request
+        self._send_cancel = send_cancel
+        self._is_connected = is_connected
+        self._capability_supported = capability_supported
+        self._preference_path = preference_path
+        self._log = log
+        self._timeout_seconds = max(1, min(40, int(timeout_seconds)))
+        self._condition = threading.Condition()
+        self._active = None
+        self._completed_order = deque()
+        self._last = {"outcome": "NONE", "request_id": None, "session_id": None,
+                      "description": None, "started_at": None, "duration_ms": None}
+        self._completed_ids = set()
+
+    def _prefs(self):
+        from preferences import load_preferences
+        return load_preferences(self._preference_path)
+
+    def enabled(self):
+        return self._prefs().get("claude_interactive_approval_enabled") is True
+
+    def project_installed(self, project_root):
+        projects = self._prefs().get("claude_permission_projects", [])
+        return isinstance(projects, list) and project_root in projects
+
+    def set_enabled(self, value):
+        if not isinstance(value, bool):
+            raise ValueError("enabled must be boolean")
+        from preferences import update_preferences
+        update_preferences(self._preference_path, claude_interactive_approval_enabled=value)
+        if not value:
+            self._cancel_active()
+        return self.status()
+
+    def status(self):
+        preferences = self._prefs()
+        with self._condition:
+            pending = self._active
+            result = dict(self._last)
+            if pending:
+                result.update({
+                    "outcome": "PENDING", "request_id": pending["request_id"],
+                    "session_id": pending["session_id"], "description": pending["description"],
+                    "started_at": pending["started_at"],
+                    "remaining_seconds": max(0, int(pending["deadline"] - time.monotonic())),
+                })
+            result.update({
+                "enabled": preferences.get("claude_interactive_approval_enabled") is True,
+                "hook_api_supported": bool(preferences.get("claude_permission_hook_version")),
+                "hook_version": preferences.get("claude_permission_hook_version"),
+                "installed_project_count": (len(preferences.get("claude_permission_projects", []))
+                                            if isinstance(preferences.get("claude_permission_projects", []), list) else 0),
+                "firmware_supported": bool(self._capability_supported()),
+                "device_connected": bool(self._is_connected()),
+                "pending": bool(pending),
+            })
+            return result
+
+    def process(self, request):
+        if not self.enabled():
+            self._record(request, "DISABLED")
+            return {"decision": None, "outcome": "DISABLED"}
+        if not self.project_installed(request.get("project_root")):
+            self._record(request, "PROJECT_NOT_INSTALLED")
+            return {"decision": None, "outcome": "PROJECT_NOT_INSTALLED"}
+        if not self._capability_supported() or not self._is_connected():
+            self._record(request, "DEVICE_UNAVAILABLE")
+            return {"decision": None, "outcome": "DEVICE_UNAVAILABLE"}
+        if (not self._valid_request(request) or request["description"] not in SAFE_OPERATION_LABELS):
+            self._record(request, "INVALID_REQUEST")
+            return {"decision": None, "outcome": "INVALID_REQUEST"}
+
+        started = time.monotonic()
+        pending = dict(request)
+        pending.update({"started_at": time.strftime("%H:%M:%S"),
+                        "deadline": started + self._timeout_seconds,
+                        "_started_monotonic": started,
+                        "result": None})
+        with self._condition:
+            if self._active is not None or request["request_id"] in self._completed_ids:
+                self._record_locked(request, "BUSY")
+                return {"decision": None, "outcome": "BUSY"}
+            self._active = pending
+            self._last = {key: pending.get(key) for key in (
+                "request_id", "session_id", "description", "started_at")}
+            self._last.update({"outcome": "PENDING", "duration_ms": None})
+
+        try:
+            device_request = {key: pending[key] for key in (
+                "request_id", "session_id", "agent", "description")}
+            device_request["expires_in_s"] = self._timeout_seconds
+            self._send_request(device_request)
+        except Exception as exc:
+            self._finish(pending, "DEVICE_UNAVAILABLE", None)
+            self._diagnostic("permission request not sent", request)
+            return {"decision": None, "outcome": "DEVICE_UNAVAILABLE"}
+
+        with self._condition:
+            if self._active is pending and pending["result"] is None:
+                # The bounded user decision period starts once the device has ACKed
+                # and shown the request, rather than while USB delivery is in flight.
+                pending["deadline"] = time.monotonic() + self._timeout_seconds
+            while self._active is pending and pending["result"] is None:
+                remaining = pending["deadline"] - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._condition.wait(remaining)
+            result = pending["result"] if self._active is pending else None
+            if self._active is pending:
+                self._active = None
+                if result is None:
+                    self._record_locked(request, "TIMED_OUT", started)
+                    outcome = "TIMED_OUT"
+                else:
+                    outcome = {"allow_once": "ALLOW_ONCE", "deny": "DENY",
+                               "review_on_computer": "REVIEW_ON_COMPUTER",
+                               "cancelled": "CANCELLED"}.get(result, "REVIEW_ON_COMPUTER")
+                    self._record_locked(request, outcome, started)
+                self._remember_completed(request["request_id"])
+            outcome = self._last["outcome"]
+
+        if result is None:
+            threading.Thread(target=self._cancel_device, args=(request,),
+                             name="tinyphos-permission-timeout-cancel", daemon=True).start()
+            return {"decision": None, "outcome": outcome}
+        decision = {"allow_once": "ALLOW_ONCE", "deny": "DENY"}.get(result)
+        outcome = {"allow_once": "ALLOW_ONCE", "deny": "DENY",
+                   "review_on_computer": "REVIEW_ON_COMPUTER",
+                   "cancelled": "CANCELLED"}.get(result, "REVIEW_ON_COMPUTER")
+        return {"decision": decision, "outcome": outcome}
+
+    @staticmethod
+    def _valid_request(request):
+        return (isinstance(request, dict)
+                and request.get("source") == "claude-code"
+                and request.get("agent") == "CLAUDE_CODE"
+                and isinstance(request.get("request_id"), str)
+                and re.fullmatch(r"p-[0-9a-f]{15}", request["request_id"]) is not None
+                and isinstance(request.get("session_id"), str)
+                and re.fullmatch(r"cc-[0-9a-f]{20}", request["session_id"]) is not None
+                and isinstance(request.get("lifecycle_session_id"), str)
+                and re.fullmatch(r"cc-[0-9a-f]{24}", request["lifecycle_session_id"]) is not None
+                and isinstance(request.get("description"), str)
+                and isinstance(request.get("project_root"), str)
+                and type(request.get("expires_in_s")) is int
+                and 1 <= request["expires_in_s"] <= 40)
+
+    def handle_device_message(self, message):
+        request_id = message.get("request_id")
+        with self._condition:
+            pending = self._active
+            if pending is None:
+                return request_id in self._completed_ids
+            if request_id != pending["request_id"]:
+                return False
+            if pending["result"] is not None:
+                self._diagnostic("ignored duplicate response", pending)
+                return True
+            if not secrets.compare_digest(str(message.get("session_id", "")), pending["session_id"]):
+                self._diagnostic("ignored session mismatch", pending)
+                return True
+            if time.monotonic() >= pending["deadline"]:
+                pending["result"] = None
+                self._record_locked(pending, "TIMED_OUT", pending.get("_started_monotonic"))
+                self._active = None
+                self._remember_completed(request_id)
+                self._condition.notify_all()
+                return True
+            if message.get("type") == "permission_cancel":
+                pending["result"] = "cancelled"
+            elif message.get("type") == "permission_response" and message.get("choice") in (
+                    "allow_once", "deny", "review_on_computer"):
+                pending["result"] = message["choice"]
+            else:
+                self._diagnostic("ignored malformed response", pending)
+                return True
+            self._condition.notify_all()
+            return True
+
+    def cancel_session(self, session_id):
+        return self._cancel_active(session_id)
+
+    def _cancel_active(self, session_id=None):
+        with self._condition:
+            pending = self._active
+            if not pending or (session_id is not None and
+                               session_id not in (pending["session_id"], pending.get("lifecycle_session_id"))):
+                return False
+            pending["result"] = "cancelled"
+            self._condition.notify_all()
+        threading.Thread(target=self._cancel_device, args=(pending,),
+                         name="tinyphos-permission-cancel", daemon=True).start()
+        return True
+
+    def cancel_on_disconnect(self):
+        with self._condition:
+            pending = self._active
+            if not pending:
+                return
+            pending["result"] = "cancelled"
+            self._condition.notify_all()
+
+    def _cancel_device(self, request):
+        try:
+            if self._is_connected():
+                self._send_cancel(request["request_id"], request["session_id"])
+        except Exception:
+            self._diagnostic("device cancel failed", request)
+
+    def _finish(self, pending, outcome, result):
+        started = pending.get("_started_monotonic")
+        with self._condition:
+            if self._active is pending:
+                self._active = None
+            self._record_locked(pending, outcome, started)
+            self._remember_completed(pending["request_id"])
+
+    def _remember_completed(self, request_id):
+        if request_id in self._completed_ids:
+            return
+        if len(self._completed_order) >= 128:
+            self._completed_ids.discard(self._completed_order.popleft())
+        self._completed_order.append(request_id)
+        self._completed_ids.add(request_id)
+
+    def _record(self, request, outcome):
+        with self._condition:
+            self._record_locked(request, outcome)
+
+    def _record_locked(self, request, outcome, started=None):
+        self._last = {
+            "outcome": outcome, "request_id": request.get("request_id"),
+            "session_id": request.get("session_id"),
+            "description": request.get("description"),
+            "started_at": time.strftime("%H:%M:%S"),
+            "duration_ms": int(max(0, time.monotonic() - started) * 1000) if started else None,
+        }
+
+    def _diagnostic(self, reason, request):
+        if self._log:
+            self._log("PERMISSION", f"{reason}; request={request.get('request_id')} session={request.get('session_id')}")

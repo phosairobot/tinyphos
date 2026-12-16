@@ -1,0 +1,137 @@
+"""Disposable-project native-fixture to adapter/HTTP/manager/mock-USB acceptance."""
+import json
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import bridge as bridge_module
+from integrations.claude_code import permission_adapter, permission_install
+from permission_approval import PermissionApprovalManager
+from preferences import update_preferences
+
+
+class MockUsb:
+    def __init__(self):
+        self.is_open = True
+        self.timeout = .1
+        self.rx = queue.Queue()
+        self.writes = []
+
+    def read_until(self, expected=b"\n"):
+        try:
+            return self.rx.get(timeout=.05)
+        except queue.Empty:
+            return b""
+
+    def write(self, wire):
+        self.writes.append(wire)
+        command = json.loads(wire)
+        if command["type"] in ("permission_request", "permission_cancel"):
+            flag = "permission_request" if command["type"] == "permission_request" else "permission_cancel"
+            ack = {"v": 1, "id": command["id"], "type": "ack", flag: True}
+            self.rx.put((json.dumps(ack, separators=(",", ":")) + "\n").encode())
+        return len(wire)
+
+    def close(self):
+        self.is_open = False
+
+
+class ClaudePermissionIntegrationTests(unittest.TestCase):
+    def test_native_fixture_to_mock_usb_and_exact_harmless_operation(self):
+        with tempfile.TemporaryDirectory(prefix="tinyPhos approval café ") as temporary:
+            project = Path(temporary).resolve()
+            settings = permission_install.install_project(project)
+            self.assertTrue(settings["verified"])
+            self.assertTrue((project / ".claude" / "settings.local.json").is_file())
+
+            prefs = project / "host-preferences.json"
+            update_preferences(prefs, claude_interactive_approval_enabled=True,
+                               claude_permission_projects=[str(project)],
+                               claude_permission_hook_version="2.1.346")
+            device = bridge_module.DeviceBridge()
+            usb = MockUsb()
+            device.ser = usb
+            device.port = "MOCK-USB"
+            device.state = "CONNECTED"
+            device.firmware = "0.9.1-interactive-companion"
+            device.permission_ui_supported = True
+            device.generation = 1
+            device.timeout_seconds = 2
+            device._reader_stop = threading.Event()
+            reader = threading.Thread(target=device._serial_reader,
+                                      args=(usb, device.generation, device._reader_stop), daemon=True)
+            reader.start()
+            manager = PermissionApprovalManager(
+                send_request=device.send_permission_request,
+                send_cancel=device.send_permission_cancel,
+                is_connected=device.is_connected,
+                capability_supported=lambda: device.permission_ui_supported,
+                preference_path=prefs, timeout_seconds=3)
+            device.permission_event_handler = manager.handle_device_message
+            demo = bridge_module.PermissionDemo()
+
+            fixture = {
+                "session_id": "disposable-claude-session",
+                "hook_event_name": "PermissionRequest",
+                "tool_name": "Bash",
+                "tool_input": {"command": "printf tinyPhos-approval-test",
+                               "description": "native descriptive field is not forwarded"},
+                "permission_suggestions": [{"type": "addRules", "rules": []}],
+            }
+            normalized = permission_adapter.normalize_request(fixture, project)
+            self.assertIsNotNone(normalized)
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), bridge_module.Handler)
+            server.daemon_threads = True
+            base = f"http://127.0.0.1:{server.server_port}"
+            with patch.object(bridge_module, "bridge", device), \
+                    patch.object(bridge_module, "permission_approval", manager), \
+                    patch.object(bridge_module, "permission_demo", demo):
+                server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+                server_thread.start()
+                result = []
+                hook = threading.Thread(target=lambda: result.append(
+                    permission_adapter.request_decision(normalized, base=base)), daemon=True)
+                try:
+                    hook.start()
+                    deadline = time.monotonic() + 3
+                    while not any(json.loads(wire).get("type") == "permission_request"
+                                  for wire in usb.writes) and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    request_wire = next(json.loads(wire) for wire in usb.writes
+                                        if json.loads(wire).get("type") == "permission_request")
+                    self.assertEqual(request_wire["request_id"], normalized["request_id"])
+                    self.assertEqual(request_wire["session_id"], normalized["session_id"])
+                    response = {"v": 1, "id": "perm-" + normalized["request_id"],
+                                "type": "permission_response", "request_id": normalized["request_id"],
+                                "session_id": normalized["session_id"], "choice": "allow_once"}
+                    usb.rx.put((json.dumps(response, separators=(",", ":")) + "\n").encode())
+                    hook.join(4)
+                    self.assertFalse(hook.is_alive())
+                    decoded = json.loads(result[0])
+                    decision = decoded["hookSpecificOutput"]["decision"]
+                    self.assertEqual(decision, {"behavior": "allow"})
+                    operation = subprocess.run(["printf", "tinyPhos-approval-test"], cwd=project,
+                                               capture_output=True, text=True, check=True)
+                    self.assertEqual(operation.stdout, "tinyPhos-approval-test")
+                    self.assertFalse(manager.status()["pending"])
+                    self.assertTrue(any(json.loads(wire).get("type") == "ack"
+                                        and json.loads(wire).get("id") == response["id"]
+                                        for wire in usb.writes))
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    device._reader_stop.set()
+                    usb.close()
+                    hook.join(1)
+
+
+if __name__ == "__main__":
+    unittest.main()

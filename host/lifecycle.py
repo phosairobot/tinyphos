@@ -9,6 +9,7 @@ import sys
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from preferences import load_preferences, update_preferences
 
 
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER",
@@ -34,21 +35,12 @@ def default_mode_config_path(system=None, environ=None, home=None):
 
 
 def load_mode_preference(path):
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        mode = data.get("mode") if isinstance(data, dict) else None
-        return mode if mode in ("MANUAL", "CLAUDE_CODE", "CODEX", "AUTO") else "MANUAL"
-    except (OSError, ValueError, TypeError):
-        return "MANUAL"
+    mode = load_preferences(path).get("mode")
+    return mode if mode in ("MANUAL", "CLAUDE_CODE", "CODEX", "AUTO") else "MANUAL"
 
 
 def save_mode_preference(path, mode):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps({"mode": mode}, separators=(",", ":")) + "\n",
-                          encoding="utf-8")
-    os.replace(temporary, path)
+    update_preferences(path, mode=mode)
 
 
 @dataclass(frozen=True)

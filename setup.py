@@ -17,6 +17,8 @@ VENV_PYTHON = ROOT / "host" / ".venv" / ("Scripts/python.exe" if os.name == "nt"
 def run_control(action, *args):
     needs_environment = action in {
         "start", "test", "test-claude", "install-claude-project", "uninstall-claude-project",
+        "install-claude-permission-project", "uninstall-claude-permission-project",
+        "verify-claude-permission-project",
         "install-claude-global", "uninstall-claude-global", "uninstall-claude",
         "install-codex-project", "uninstall-codex-project", "verify-codex-project",
         "install-codex-global", "uninstall-codex-global", "verify-codex-global",
@@ -145,6 +147,24 @@ def uninstall_project():
         print("Canceled; no settings changed.")
         return 0
     return run_control("uninstall-claude-project", project.resolve(), "--yes")
+
+
+def claude_permission_project(action):
+    project = choose_project_directory()
+    if project is None:
+        return 0
+    project = project.expanduser().resolve()
+    if not project.is_absolute() or not project.is_dir():
+        print("The selected path must be an existing absolute directory.")
+        return 2
+    print(f"Project permission hook destination: {project / '.claude' / 'settings.local.json'}")
+    if action == "verify-claude-permission-project":
+        return run_control(action, project)
+    verb = "Install" if action.startswith("install") else "Remove"
+    if not confirm(f"{verb} the optional Claude interactive permission hook in this project only?"):
+        print("Canceled; no settings changed.")
+        return 0
+    return run_control(action, project, "--yes")
 
 
 def _known_project_hooks():
@@ -296,10 +316,13 @@ MENU = (
 
 def claude_menu():
     try:
-        choice = input("Claude Code: 1 Install project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify  0 Return: ").strip()
+        choice = input("Claude Code: 1 Install lifecycle project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify  6 Install interactive approval (project)  7 Uninstall interactive approval  8 Verify interactive approval  0 Return: ").strip()
     except (EOFError, KeyboardInterrupt): return 0
     actions = {"1": install_project, "2": install_global, "3": uninstall_project,
-               "4": uninstall_global, "5": diagnostics}
+               "4": uninstall_global, "5": diagnostics,
+               "6": lambda: claude_permission_project("install-claude-permission-project"),
+               "7": lambda: claude_permission_project("uninstall-claude-permission-project"),
+               "8": lambda: claude_permission_project("verify-claude-permission-project")}
     return actions.get(choice, lambda: 0)()
 
 

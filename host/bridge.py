@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from lifecycle import AgentLifecycleManager, default_mode_config_path
 from integrations.claude_code.event_mapper import normalize_claude_event
 from integrations.codex.event_mapper import normalize_codex_event
+from permission_approval import PermissionApprovalManager
 from permission_demo import PermissionDemo
 from serial_ports import choose_port, enumerate_ports
 
@@ -31,7 +32,7 @@ MAX_BODY = 4096
 DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.11.0-interactive-companion"
+HOST_VERSION = "0.12.0-interactive-approval"
 
 
 class RequestCancelled(Exception):
@@ -588,7 +589,35 @@ lifecycle = AgentLifecycleManager(
 )
 bridge.lifecycle = lifecycle
 permission_demo = PermissionDemo()
-bridge.permission_event_handler = permission_demo.handle_device_message
+permission_approval = PermissionApprovalManager(
+    send_request=bridge.send_permission_request,
+    send_cancel=bridge.send_permission_cancel,
+    is_connected=bridge.is_connected,
+    capability_supported=lambda: bridge.permission_ui_supported,
+    preference_path=default_mode_config_path(),
+    log=bridge.log,
+)
+
+
+class PermissionMessageRouter:
+    def handle_device_message(self, message):
+        if permission_approval.handle_device_message(message):
+            return True
+        return permission_demo.handle_device_message(message)
+
+    def status(self):
+        current = permission_approval.status()
+        if current.get("pending"):
+            return {**current, "status": "PENDING", "device_sent": True}
+        return permission_demo.status()
+
+    def cancel_on_disconnect(self):
+        permission_approval.cancel_on_disconnect()
+        permission_demo.cancel_on_disconnect()
+
+
+permission_message_router = PermissionMessageRouter()
+bridge.permission_event_handler = permission_message_router.handle_device_message
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -646,10 +675,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid(),
                              "host_version": HOST_VERSION,
                              "bridge_path": str(Path(__file__).resolve()),
-                             "diagnostic_schema": 2})
+                             "diagnostic_schema": 4})
         elif self.path == "/api/v1/session": self._json(200, {"token": bridge.token})
         elif self.path == "/api/v1/devices": self._json(200, {"devices": bridge.ports()})
-        elif self.path == "/api/v1/status": self._json(200, bridge.status())
+        elif self.path == "/api/v1/status":
+            status = bridge.status()
+            status["claude_interactive_approval"] = permission_approval.status()
+            self._json(200, status)
+        elif self.path == "/api/v1/claude-permission":
+            self._json(200, permission_approval.status())
         elif self.path == "/api/v1/permission-demo": self._json(200, permission_demo.status())
         else: self._json(404, {"error": "not found"})
 
@@ -691,9 +725,54 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("invalid permission demo action")
                 self._json(200, result)
                 return
+            if self.path == "/api/v1/claude-interactive-approval":
+                if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
+                    raise ValueError("exactly one boolean field, enabled, is required")
+                self._json(200, permission_approval.set_enabled(body["enabled"]))
+                return
+            if self.path == "/api/v1/claude-permission":
+                expected = {"source", "request_id", "session_id", "lifecycle_session_id",
+                            "agent", "description", "expires_in_s", "project_root"}
+                if set(body) != expected:
+                    self._json(200, {"decision": None, "outcome": "INVALID_REQUEST"})
+                    return
+                try:
+                    project = Path(body["project_root"]).expanduser().resolve(strict=True)
+                    if not project.is_dir():
+                        raise ValueError("project root is not a directory")
+                    body["project_root"] = str(project)
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    self._json(200, {"decision": None, "outcome": "INVALID_REQUEST"})
+                    return
+                result = permission_approval.process(body)
+                self._json(200, result)
+                return
+            if self.path == "/api/v1/claude-permission/cancel":
+                if set(body) != {"event", "session_id", "project_root"}:
+                    self._json(200, {"cancelled": False})
+                    return
+                if body["event"] not in ("Interrupt", "SessionEnd"):
+                    self._json(200, {"cancelled": False})
+                    return
+                try:
+                    project = Path(body["project_root"]).expanduser().resolve(strict=True)
+                    session = body["session_id"]
+                    if (not project.is_dir() or not permission_approval.project_installed(str(project))
+                            or not isinstance(session, str) or not session.startswith("cc-")
+                            or len(session) > 32):
+                        raise ValueError("untrusted cancellation")
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    self._json(200, {"cancelled": False})
+                    return
+                cancelled = permission_approval.cancel_session(session)
+                self._json(200, {"cancelled": bool(cancelled)})
+                return
             if self.path == "/api/v1/events":
                 source = body.get("source")
                 event = normalize_codex_event(body) if source == "codex" else normalize_claude_event(body)
+                if (event.source == "claude-code" and
+                        event.original_event in ("Interrupt", "SessionEnd")):
+                    permission_approval.cancel_session(event.session_id)
                 lifecycle.ingest(event)
                 self.send_response(204)
                 self.send_header("Cache-Control", "no-store")

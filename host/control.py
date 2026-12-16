@@ -23,8 +23,8 @@ CONTROL_LOCK = HOST_DIR / ".control.lock"
 LOG_FILE = HOST_DIR / "bridge.log"
 VENV = HOST_DIR / ".venv"
 CORE = ROOT / ".pio-core"
-HOST_VERSION = "0.11.0-interactive-companion"
-DIAGNOSTIC_SCHEMA = 2
+HOST_VERSION = "0.12.0-interactive-approval"
+DIAGNOSTIC_SCHEMA = 4
 
 
 def python_in_venv():
@@ -322,6 +322,29 @@ def main():
         py = ensure_venv()
         installer = HOST_DIR / "integrations" / "claude_code" / "install_hooks.py"
         return subprocess.call([str(py), str(installer), *args], cwd=ROOT)
+    if action in ("install-claude-permission-project", "uninstall-claude-permission-project",
+                  "verify-claude-permission-project"):
+        operation_args = sys.argv[2:]
+        confirmed = "--yes" in operation_args
+        project = next((arg for arg in operation_args if arg != "--yes"), "")
+        if not project or not Path(project).expanduser().is_dir():
+            print("Project path must be an existing directory.", file=sys.stderr)
+            return 2
+        project = str(Path(project).expanduser().resolve())
+        if not confirmed:
+            verb = "Install" if action.startswith("install") else "Remove" if action.startswith("uninstall") else "Verify"
+            try:
+                confirmed = input(f"{verb} tinyPhos interactive permission hook in {project}? [y/N]: ").strip().lower() in ("y", "yes", "s", "si", "sì")
+            except (EOFError, KeyboardInterrupt):
+                confirmed = False
+        if not confirmed:
+            print("Canceled; no settings changed.")
+            return 0
+        py = ensure_venv()
+        installer = HOST_DIR / "integrations" / "claude_code" / "permission_install.py"
+        operation = ("install" if action.startswith("install") else
+                     "uninstall" if action.startswith("uninstall") else "verify")
+        return subprocess.call([str(py), str(installer), operation, "--project", project], cwd=ROOT)
     if action in ("install-codex-project", "uninstall-codex-project", "verify-codex-project",
                   "install-codex-global", "uninstall-codex-global", "verify-codex-global"):
         op, scope = action.split("-", 2)[0], action.rsplit("-", 1)[1]

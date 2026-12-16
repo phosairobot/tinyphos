@@ -93,6 +93,8 @@ On Windows PowerShell, use `py -3 setup.py`, `py -3 start.py`, and `py -3 stop.p
 
 Claude Code and OpenAI Codex are supported through their native hooks and share the tinyPhos host and Wio display. Choose **2 — Configure Claude Code** or **3 — Configure Codex** in Setup, then select project or global installation. Each agent keeps its own configuration and trust controls. See the [Claude Code setup guide](docs/CLAUDE_CODE_SETUP.md) and [Codex setup guide](docs/CODEX_SETUP.md) for supported versions and limitations.
 
+An optional Claude Code interactive approval prototype is available for project hooks; it is disabled by default and currently supports only one exact harmless Bash test command. See the [interactive approval guide](docs/CLAUDE_INTERACTIVE_APPROVAL.md).
+
 In AUTO mode, Claude Code and Codex can send events at the same time; the display identifies the agent responsible for the selected state.
 
 ### Privacy

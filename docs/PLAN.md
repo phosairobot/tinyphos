@@ -10,7 +10,7 @@
 - [x] Add simulated Control Center requests with request/session IDs, bounded lifetime, cancellation and explicit dashboard confirmation.
 - [x] Keep the simulator isolated from Claude Code and Codex permission decisions.
 
-### M4.2 — Physical interaction (implemented; hardware validation pending)
+### M4.2 — Physical interaction (implemented; hardware validated)
 
 - [x] Add capability-gated `permission_ui` handshake and backward-compatible request, response, cancel, and async event ACK messages.
 - [x] Add one blocking serial reader per bridge connection; command workers share its ACK routing and never read the serial port themselves.
@@ -18,11 +18,20 @@
 - [x] Extend the simulator to send a request to capable firmware and display the actual joystick response; retain dashboard-only choices.
 - [x] Keep permission results display-only; do not connect them to native agent hooks.
 - [x] Add host, firmware protocol/transport, joystick and renderer-preview checks.
-- [ ] Physically validate switch mapping/debounce, display legibility, async response ACKs, timeout/disconnect cancellation, old firmware, and normal eye/IMU/buzzer/lifecycle behavior on the Wio.
+- [x] The user confirmed physical validation of joystick navigation, USB permission responses, and the permission display on the Wio. This did not validate native agent approval integration.
+
+### M4.3 — Claude Code interactive approval (prototype implemented; native/hardware validation pending)
+
+- [x] Review the official `PermissionRequest` contract and the installed Claude Code 2.1.346. Keep the optional project hook separate from the lifecycle adapter.
+- [x] Add project-only install, verify, and uninstall. The hook remains disabled until explicitly enabled in Control Center; native Claude trust and approval remain user-controlled.
+- [x] Restrict the prototype to one exact harmless Bash command. Send only a fixed short label and pseudonymous correlation IDs to the Wio; no prompt, command, tool arguments, or conversation data are forwarded.
+- [x] Return only explicit one-shot allow/deny decisions from a correlated joystick response. Review, unsupported input, concurrent requests, timeout, interruption, disconnect, or bridge failure abstains and returns control to Claude's native approval flow.
+- [x] Add adapter, installer, manager, and disposable-project HTTP-to-mocked-USB end-to-end regression tests.
+- [ ] Validate an installed native hook in a disposable Claude Code project with physical Wio confirmation, timeout, denial, and native prompt fallback. The end-to-end automated test uses documented hook fixtures and mocked USB; it does not invoke Claude or claim physical approval validation.
 
 The permission display uses mutually exclusive NORMAL/PERMISSION modes. Eye rendering pauses while animation, blink, motion, audio, buttons, and USB processing continue; selection changes redraw only the affected rows.
 
-Firmware `0.9.1-interactive-companion` and host `0.11.0-interactive-companion` are proposed for M4.2. The companion displays simulated permission requests only; no response can authorize an agent tool.
+Firmware `0.9.1-interactive-companion` and host `0.11.0-interactive-companion` are the M4.2 baseline. M4.2's dashboard simulator remains display-only; the M4.3 opt-in Claude Code prototype is a separate host hook and does not change firmware.
 
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 

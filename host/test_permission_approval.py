@@ -1,0 +1,152 @@
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from permission_approval import PermissionApprovalManager
+from preferences import update_preferences
+
+
+class PermissionApprovalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = str(Path(self.temp.name).resolve())
+        self.preference_path = Path(self.temp.name) / "preferences.json"
+        update_preferences(self.preference_path, claude_interactive_approval_enabled=True,
+                           claude_permission_projects=[self.root],
+                           claude_permission_hook_version="2.1.346")
+        self.connected = True
+        self.capable = True
+        self.manager = PermissionApprovalManager(
+            self.send_request, self.send_cancel, lambda: self.connected,
+            lambda: self.capable, self.preference_path, timeout_seconds=.06)
+        self.sent = []
+        self.cancelled = []
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def request(self, rid="p-0123456789abcde", sid="cc-01234567890123456789"):
+        return {"source": "claude-code", "request_id": rid, "session_id": sid,
+                "lifecycle_session_id": "cc-012345678901234567890123",
+                "agent": "CLAUDE_CODE", "description": "Bash: printf tinyPhos-approval-test",
+                "expires_in_s": 40, "project_root": self.root}
+
+    def send_request(self, data):
+        self.sent.append(data)
+
+    def send_cancel(self, rid, sid):
+        self.cancelled.append((rid, sid))
+
+    def respond(self, request, choice="allow_once", **changes):
+        message = {"type": "permission_response", "request_id": request["request_id"],
+                   "session_id": request["session_id"], "choice": choice}
+        message.update(changes)
+        return self.manager.handle_device_message(message)
+
+    def test_explicit_allow_once_and_deny_are_correlated(self):
+        for choice, expected in (("allow_once", "ALLOW_ONCE"), ("deny", "DENY")):
+            request = self.request(rid="p-" + ("a" if choice == "allow_once" else "b") * 15)
+            result = []
+            worker = threading.Thread(target=lambda: result.append(self.manager.process(request)))
+            worker.start()
+            deadline = time.monotonic() + 1
+            while not self.manager.status()["pending"] and time.monotonic() < deadline:
+                time.sleep(.001)
+            self.assertTrue(self.respond(request, choice))
+            worker.join(1)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(result[0]["decision"], expected)
+            self.assertEqual(result[0]["outcome"], expected)
+
+    def test_review_timeout_disconnect_and_bridge_failure_abstain(self):
+        req = self.request()
+        result = []
+        thread = threading.Thread(target=lambda: result.append(self.manager.process(req)))
+        thread.start()
+        while not self.manager.status()["pending"]:
+            time.sleep(.001)
+        self.respond(req, "review_on_computer")
+        thread.join(2)
+        self.assertIsNone(result[0]["decision"])
+
+        req = self.request(rid="p-" + "c" * 15)
+        timed_out = self.manager.process(req)
+        self.assertEqual(timed_out["outcome"], "TIMED_OUT")
+        self.assertTrue(self.respond(req))  # a late Allow Once remains a duplicate, never an allow
+        self.assertEqual(self.manager.status()["outcome"], "TIMED_OUT")
+
+        req = self.request(rid="p-" + "d" * 15)
+        result = []
+        thread = threading.Thread(target=lambda: result.append(self.manager.process(req)))
+        thread.start()
+        while not self.manager.status()["pending"]:
+            time.sleep(.001)
+        self.connected = False
+        self.manager.cancel_on_disconnect()
+        thread.join(1)
+        self.assertIsNone(result[0]["decision"])
+        self.assertEqual(result[0]["outcome"], "CANCELLED")
+
+        self.connected = True
+        req = self.request(rid="p-" + "f" * 15)
+        result = []
+        thread = threading.Thread(target=lambda: result.append(self.manager.process(req)))
+        thread.start()
+        while not self.manager.status()["pending"]:
+            time.sleep(.001)
+        self.assertTrue(self.manager.cancel_session(req["lifecycle_session_id"]))
+        thread.join(1)
+        self.assertIsNone(result[0]["decision"])
+        self.assertEqual(result[0]["outcome"], "CANCELLED")
+
+        self.connected = True
+        self.manager._send_request = lambda request: (_ for _ in ()).throw(OSError("offline"))
+        req = self.request(rid="p-" + "e" * 15)
+        self.assertIsNone(self.manager.process(req)["decision"])
+        self.assertEqual(self.manager.status()["outcome"], "DEVICE_UNAVAILABLE")
+
+    def test_invalid_expired_duplicate_and_session_mismatch_never_allow(self):
+        req = self.request()
+        result = []
+        thread = threading.Thread(target=lambda: result.append(self.manager.process(req)))
+        thread.start()
+        while not self.manager.status()["pending"]:
+            time.sleep(.001)
+        self.assertTrue(self.respond(req, session_id="cc-" + "f" * 20))
+        self.assertTrue(self.manager.status()["pending"])
+        self.assertTrue(self.respond(req, choice="unknown"))
+        thread.join(2)
+        self.assertIsNone(result[0]["decision"])
+        self.assertFalse(self.manager.status()["pending"])
+        self.assertTrue(self.respond(req))  # duplicate from the completed request is ignored
+
+        self.assertEqual(self.manager.process({**req, "description": "Bash: rm -rf /"})["decision"], None)
+        self.assertEqual(self.manager.process({**req, "request_id": "bad"})["decision"], None)
+
+    def test_concurrent_session_is_abstained_without_replacing_pending_request(self):
+        first = self.request()
+        output = []
+        thread = threading.Thread(target=lambda: output.append(self.manager.process(first)))
+        thread.start()
+        while not self.manager.status()["pending"]:
+            time.sleep(.001)
+        second = self.request(rid="p-" + "b" * 15, sid="cc-" + "b" * 20)
+        self.assertEqual(self.manager.process(second)["outcome"], "BUSY")
+        self.assertEqual(self.manager.status()["request_id"], first["request_id"])
+        self.respond(first, "deny")
+        thread.join(1)
+        self.assertEqual(output[0]["decision"], "DENY")
+
+    def test_disabled_default_and_project_registry_fail_closed(self):
+        update_preferences(self.preference_path, claude_interactive_approval_enabled=False)
+        self.assertEqual(self.manager.process(self.request())["outcome"], "DISABLED")
+        update_preferences(self.preference_path, claude_interactive_approval_enabled=True,
+                           claude_permission_projects=[])
+        self.assertEqual(self.manager.process(self.request())["outcome"], "PROJECT_NOT_INSTALLED")
+
+
+if __name__ == "__main__":
+    unittest.main()
