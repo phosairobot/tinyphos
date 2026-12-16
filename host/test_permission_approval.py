@@ -142,6 +142,44 @@ class PermissionApprovalTests(unittest.TestCase):
         thread.join(1)
         self.assertEqual(output[0]["decision"], "DENY")
 
+    def test_review_only_request_ignores_allow_and_deny_then_abstains_on_review(self):
+        request = self.request()
+        request.update(classification="review_only", operation="Review required",
+                       description="Review required", review_only=True)
+        result = []
+        thread = threading.Thread(target=lambda: result.append(self.manager.process(request)))
+        thread.start()
+        while not self.manager.status()["pending"]:
+            time.sleep(.001)
+        self.assertTrue(self.respond(request, "allow_once"))
+        self.assertTrue(self.manager.status()["pending"])
+        self.assertTrue(self.respond(request, "deny"))
+        self.assertTrue(self.manager.status()["pending"])
+        self.assertTrue(self.respond(request, "review_on_computer"))
+        thread.join(1)
+        self.assertFalse(thread.is_alive())
+        self.assertIsNone(result[0]["decision"])
+        self.assertEqual(result[0]["outcome"], "REVIEW_ON_COMPUTER")
+
+    def test_mkdir_directory_requires_safe_display_classification(self):
+        request = self.request()
+        request.update(classification="mkdir_directory", operation="mkdir app",
+                       description="mkdir app")
+        self.assertEqual(self.manager.process(request)["outcome"], "TIMED_OUT")
+        unsafe = {**request, "operation": "mkdir ../../escape", "description": "mkdir ../../escape"}
+        self.assertEqual(self.manager.process(unsafe)["outcome"], "INVALID_REQUEST")
+
+    def test_review_only_fails_open_when_firmware_lacks_dedicated_ui_capability(self):
+        request = self.request()
+        request.update(classification="review_only", operation="Review required",
+                       description="Review required", review_only=True)
+        manager = PermissionApprovalManager(
+            self.send_request, self.send_cancel, lambda: self.connected,
+            lambda: self.capable, self.preference_path,
+            review_only_supported=lambda: False)
+        self.assertEqual(manager.process(request)["outcome"], "REVIEW_ONLY_UNSUPPORTED")
+        self.assertEqual(self.sent, [])
+
     def test_disabled_default_and_project_registry_fail_closed(self):
         update_preferences(self.preference_path, claude_interactive_approval_enabled=False)
         self.assertEqual(self.manager.process(self.request())["outcome"], "DISABLED")

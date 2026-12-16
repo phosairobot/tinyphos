@@ -73,6 +73,9 @@ bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
   if (!parseAgentIdentity(message.agent,agent) || agent==AgentIdentity::TinyPhos || agent==AgentIdentity::Auto) return false;
   const char* operation=message.hasOperation?message.operation:(message.hasDescription?message.description:"Review on Computer");
   const char* project=message.hasProject?message.project:"Control Center";
+  const bool reviewOnly=message.hasReviewOnly && message.reviewOnly;
+  if (reviewOnly && (!message.hasOperation || !message.hasProject ||
+                     strcmp(operation,"Review required"))) return false;
   if (!*operation || !*project || strlen(operation)>39 || strlen(project)>19) return false;
   for (const unsigned char* p=reinterpret_cast<const unsigned char*>(operation);*p;p++)
     if (*p<32 || *p>=127) return false;
@@ -84,7 +87,8 @@ bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
   strncpy(permissionOperation_,operation,sizeof(permissionOperation_)-1);
   strncpy(permissionProject_,project,sizeof(permissionProject_)-1);
   permissionAgent_=agent;
-  permissionSelected_=2; // Review on Computer is always the safe default.
+  permissionReviewOnly_=reviewOnly;
+  permissionSelected_=reviewOnly?0:2; // Review is the only choice for undisplayable operations.
   permissionExpiresAt_=millis()+static_cast<uint32_t>(message.expiresInSeconds)*1000UL;
   displayMode_=DisplayMode::Permission;
   agentDisplay_.setAgent(permissionAgent_);
@@ -99,6 +103,7 @@ void TinyPhosApp::closePermission(bool sendCancel) {
   displayMode_=DisplayMode::Normal;
   permissionRequestId_[0]=permissionSessionId_[0]=permissionDescription_[0]='\0';
   permissionOperation_[0]=permissionProject_[0]='\0';
+  permissionReviewOnly_=false;
   eyes_.clearAndInvalidate();
   eyes_.update(millis());
   agentDisplay_.setAgent(displayAgent_);
@@ -107,7 +112,7 @@ void TinyPhosApp::closePermission(bool sendCancel) {
 }
 
 void TinyPhosApp::drawPermissionScreen() {
-  PermissionScreen::draw(display_,permissionAgent_,permissionProject_,permissionOperation_,permissionSelected_);
+  PermissionScreen::draw(display_,permissionAgent_,permissionProject_,permissionOperation_,permissionSelected_,permissionReviewOnly_);
 }
 
 bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent) {
@@ -359,14 +364,15 @@ void TinyPhosApp::update(uint32_t now) {
       const uint8_t previous=permissionSelected_--;
       PermissionScreen::drawSelection(display_,previous,permissionSelected_);
     }
-    else if (joystickEvent==JoystickEvent::Down && permissionSelected_<2) {
+    else if (joystickEvent==JoystickEvent::Down && permissionSelected_<(permissionReviewOnly_?0:2)) {
       const uint8_t previous=permissionSelected_++;
-      PermissionScreen::drawSelection(display_,previous,permissionSelected_);
+      PermissionScreen::drawSelection(display_,previous,permissionSelected_,permissionReviewOnly_?1:3);
     }
     else if (joystickEvent==JoystickEvent::Left) closePermission(true);
     else if (joystickEvent==JoystickEvent::Press) {
       const char* choices[]={"allow_once","deny","review_on_computer"};
-      if (transport_.sendPermissionResponse(permissionRequestId_,permissionSessionId_,choices[permissionSelected_])) closePermission(false);
+      const char* choice=permissionReviewOnly_?"review_on_computer":choices[permissionSelected_];
+      if (transport_.sendPermissionResponse(permissionRequestId_,permissionSessionId_,choice)) closePermission(false);
     }
     if (permissionActive() && static_cast<int32_t>(now-permissionExpiresAt_)>=0) closePermission(true);
   }

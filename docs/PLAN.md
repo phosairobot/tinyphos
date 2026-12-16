@@ -31,17 +31,19 @@
 
 ### M4.3b — Real-world interactive approval (implemented; live/physical validation pending)
 
-- [x] Replace the hardcoded test command with structured classifications for exact read-only Git status/diff summaries, `pwd`, and individually scoped source/documentation file reads inside the selected project.
-- [x] Display the actual Claude Code identity, project folder name, operation path/command, and bounded line range on the Wio. Unsupported, sensitive-looking, ambiguous, out-of-project, non-ASCII, or unrepresentable scopes abstain without truncation.
-- [x] Add the `permission_scope_display` firmware capability and fail closed to native approval on earlier firmware.
-- [x] Add classifier, USB schema, renderer-layout, host regression, and disposable-project mocked-USB tests; update the preview and CI.
+- [x] Replace the test-only command with structured classifiers for exact read-only Git summaries, `pwd`, supported project file reads, and single-destination `mkdir`/`mkdir -p` operations.
+- [x] Display the Claude Code identity, project folder, and exact operation/destination for allow-once scopes; reject truncated or unsafe destinations.
+- [x] Route every native PermissionRequest tool matcher to the adapter; keep unsupported requests private and display a review-only screen with no Allow or Deny actions.
+- [x] Add capability-gated `permission_review_only` framing. Firmware predating this capability gets no generic request and the hook abstains directly to Claude.
+- [x] Migrate existing Bash-only tinyPhos hook entries to the all-tool PermissionRequest matcher without changing sibling hook entries.
+- [x] Add classifier, installer migration, review-only security, HTTP-to-mocked-USB, protocol parser, and firmware screen regression tests.
 - [ ] Run a normal live Claude Code CLI task in a disposable project without custom ask rules, and verify joystick confirmation, denial, timeout, native fallback, and physical display behavior.
-- [x] Confirm the connected Wio reports firmware 0.9.1 and lacks `permission_scope_display`; the host correctly refuses native approval rather than showing an incomplete scope.
-- [ ] Hardware validation is currently blocked: PlatformIO's 0.9.2 SAM-BA upload failed at 8%, and the Wio USB serial device disappeared. No live CLI request was started. Recover/re-enumerate the board, verify 0.9.2 capability in hello, then resume the supervised test.
+- [x] Recover the Wio after an earlier failed SAM-BA attempt and verify that it now reports firmware 0.9.2 with `permission_scope_display`.
+- [ ] Flash and verify firmware 0.9.3, which adds `permission_review_only`, then validate physical review-only behavior before the live development task.
 
 The permission display uses mutually exclusive NORMAL/PERMISSION modes. Eye rendering pauses while animation, blink, motion, audio, buttons, and USB processing continue; selection changes redraw only the affected rows.
 
-Firmware `0.9.1-interactive-companion` and host `0.11.0-interactive-companion` are the M4.2 baseline. M4.2's dashboard simulator remains display-only; M4.3 and M4.3b add a separate opt-in Claude Code hook. M4.3b proposes firmware `0.9.2-interactive-companion` and host `0.12.1-classified-approval`.
+Firmware `0.9.1-interactive-companion` and host `0.11.0-interactive-companion` are the M4.2 baseline. M4.2's dashboard simulator remains display-only; M4.3 and M4.3b add a separate opt-in Claude Code hook. This M4.3b extension proposes firmware `0.9.3-interactive-companion` and host `0.12.2-review-notices`.
 
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 

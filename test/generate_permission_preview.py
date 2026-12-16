@@ -26,16 +26,22 @@ def main():
         ppm_dir.mkdir()
         subprocess.run([str(binary), str(ppm_dir)], cwd=ROOT, check=True)
         width, height, _ = read_ppm(ppm_dir / "0_0.ppm")
-        contact = bytearray(width * 3 * height * 2 * 3)
+        contact = bytearray(width * 3 * height * 2 * 4)
         for agent in range(2):
             for selection in range(3):
                 _, _, pixels = read_ppm(ppm_dir / f"{agent}_{selection}.ppm")
                 offset_x, offset_y = selection * width, agent * height
                 for y in range(height):
                     source = y * width * 3
-                    target = ((offset_y + y) * width * 3 * 3) + offset_x * 3
+                    target = ((offset_y + y) * width * 3 * 4) + offset_x * 3
                     contact[target:target + width * 3] = pixels[source:source + width * 3]
-        write_png(OUTPUT, width * 3, height * 2, bytes(contact))
+            _, _, pixels = read_ppm(ppm_dir / f"{agent}_review.ppm")
+            offset_x, offset_y = 3 * width, agent * height
+            for y in range(height):
+                source = y * width * 3
+                target = ((offset_y + y) * width * 3 * 4) + offset_x * 3
+                contact[target:target + width * 3] = pixels[source:source + width * 3]
+        write_png(OUTPUT, width * 4, height * 2, bytes(contact))
         print(OUTPUT)
 
 

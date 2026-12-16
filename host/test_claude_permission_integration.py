@@ -65,6 +65,7 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
             device.firmware = "0.9.2-interactive-companion"
             device.permission_ui_supported = True
             device.permission_scope_display_supported = True
+            device.permission_review_only_supported = True
             device.generation = 1
             device.timeout_seconds = 2
             device._reader_stop = threading.Event()
@@ -135,6 +136,40 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                     self.assertTrue(any(json.loads(wire).get("type") == "ack"
                                         and json.loads(wire).get("id") == response["id"]
                                         for wire in usb.writes))
+
+                    write_fixture = {**fixture, "tool_name": "Write",
+                                     "tool_input": {"file_path": str(project / "app.py"),
+                                                    "content": "private test contents must not be forwarded"}}
+                    review_request = permission_adapter.normalize_request(write_fixture, project)
+                    self.assertTrue(review_request["review_only"])
+                    self.assertNotIn("tool_input", review_request)
+                    review_result = []
+                    review_hook = threading.Thread(target=lambda: review_result.append(
+                        permission_adapter.request_decision(review_request, base=base)), daemon=True)
+                    review_hook.start()
+                    deadline = time.monotonic() + 3
+                    while sum(json.loads(wire).get("type") == "permission_request"
+                              for wire in usb.writes) < 2 and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    review_wire = next(json.loads(wire) for wire in reversed(usb.writes)
+                                       if json.loads(wire).get("type") == "permission_request")
+                    self.assertTrue(review_wire["review_only"])
+                    self.assertEqual(review_wire["operation"], "Review required")
+                    self.assertEqual(review_wire["project"], "sample")
+                    self.assertNotIn("private test contents", json.dumps(review_wire))
+                    response = {"v": 1, "id": "perm-" + review_request["request_id"],
+                                "type": "permission_response", "request_id": review_request["request_id"],
+                                "session_id": review_request["session_id"], "choice": "allow_once"}
+                    usb.rx.put((json.dumps(response, separators=(",", ":")) + "\n").encode())
+                    time.sleep(.03)
+                    self.assertTrue(manager.status()["pending"])
+                    response["id"] = "perm-review-" + review_request["request_id"]
+                    response["choice"] = "review_on_computer"
+                    usb.rx.put((json.dumps(response, separators=(",", ":")) + "\n").encode())
+                    review_hook.join(4)
+                    self.assertFalse(review_hook.is_alive())
+                    self.assertEqual(review_result[0], "")
+                    self.assertEqual(manager.status()["outcome"], "REVIEW_ON_COMPUTER")
                 finally:
                     server.shutdown()
                     server.server_close()

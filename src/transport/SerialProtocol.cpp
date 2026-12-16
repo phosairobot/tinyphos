@@ -113,7 +113,7 @@ bool serialProtocolParse(const char* json,size_t length,SerialProtocolMessage& o
   Parser p={json,length,0}; p.ws(); if (p.pos>=p.length||p.text[p.pos++]!='{') return false;
   bool haveId=false,haveType=false,haveVersion=false,haveState=false,haveAgent=false;
   bool haveRequestId=false,haveSessionId=false,haveDescription=false,haveOperation=false,haveProject=false;
-  bool haveChoice=false,haveExpires=false;
+  bool haveChoice=false,haveExpires=false,haveReviewOnly=false;
   p.ws(); if (p.pos<p.length&&p.text[p.pos]=='}') return false;
   for (;;) {
     char key[24]; if (!p.string(key,sizeof(key))) return false;
@@ -151,6 +151,11 @@ bool serialProtocolParse(const char* json,size_t length,SerialProtocolMessage& o
       char* end=nullptr; const long value=strtol(number,&end,10);
       if (end==number || *end!='\0' || value<1 || value>300) return false;
       out.expiresInSeconds=static_cast<uint16_t>(value); out.hasExpires=true; haveExpires=true;
+    } else if (!strcmp(key,"review_only")) {
+      char boolean[8]; bool isString=false;
+      if (haveReviewOnly || !p.value(0,boolean,sizeof(boolean),&isString) || isString ||
+          (strcmp(boolean,"true") && strcmp(boolean,"false"))) return false;
+      out.hasReviewOnly=true; out.reviewOnly=strcmp(boolean,"true")==0; haveReviewOnly=true;
     } else if (!strcmp(key,"v")) {
       char number[16]; bool isString=false;
       if (haveVersion || !p.value(0,number,sizeof(number),&isString) || isString) return false;

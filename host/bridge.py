@@ -32,7 +32,7 @@ MAX_BODY = 4096
 DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.12.1-classified-approval"
+HOST_VERSION = "0.12.2-review-notices"
 
 
 class RequestCancelled(Exception):
@@ -49,6 +49,7 @@ class DeviceBridge:
         self.agent_identity_supported = False
         self.permission_ui_supported = False
         self.permission_scope_display_supported = False
+        self.permission_review_only_supported = False
         self.hello_command_json = None
         self.hello_ack_json = None
         self.hello_capabilities_received = None
@@ -91,6 +92,7 @@ class DeviceBridge:
                 "agent_identity_supported": self.agent_identity_supported,
                 "permission_ui_supported": self.permission_ui_supported,
                 "permission_scope_display_supported": self.permission_scope_display_supported,
+                "permission_review_only_supported": self.permission_review_only_supported,
                 "last_permission_command_json": getattr(self, "last_permission_command_json", None),
                 "host_bridge_path": str(Path(__file__).resolve()),
                 "hello_command_json": self.hello_command_json,
@@ -167,6 +169,7 @@ class DeviceBridge:
             self.agent_identity_supported = False
             self.permission_ui_supported = False
             self.permission_scope_display_supported = False
+            self.permission_review_only_supported = False
             self.hello_command_json = None
             self.hello_ack_json = None
             self.hello_capabilities_received = None
@@ -205,6 +208,7 @@ class DeviceBridge:
             self.agent_identity_supported = False
             self.permission_ui_supported = False
             self.permission_scope_display_supported = False
+            self.permission_review_only_supported = False
             self.hello_command_json = None
             self.hello_ack_json = None
             self.hello_capabilities_received = None
@@ -271,9 +275,14 @@ class DeviceBridge:
 
     def send_permission_request(self, request):
         if not isinstance(request, dict): raise ValueError("permission request must be an object")
+        scoped = "operation" in request and "project" in request
         with self.lock:
             if not self.permission_ui_supported:
                 raise RuntimeError("Connected firmware does not advertise permission_ui")
+            if scoped and not self.permission_scope_display_supported:
+                raise RuntimeError("Connected firmware does not advertise permission_scope_display")
+            if request.get("review_only") is True and not self.permission_review_only_supported:
+                raise RuntimeError("Connected firmware does not advertise permission_review_only")
             if not self.ser or not self.ser.is_open or self.state != "CONNECTED":
                 raise RuntimeError("Wio is not connected")
             if self.request_pending: raise RuntimeError("A USB request is already pending")
@@ -282,9 +291,9 @@ class DeviceBridge:
         payload = {"request_id": request["request_id"], "session_id": request["session_id"],
                    "agent": request["agent"], "expires_in_s": request["expires_in_s"]}
         if "operation" in request and "project" in request:
-            if not self.permission_scope_display_supported:
-                raise RuntimeError("Connected firmware does not advertise permission_scope_display")
             payload.update(operation=request["operation"], project=request["project"])
+            if request.get("review_only") is True:
+                payload["review_only"] = True
         else:
             payload["description"] = request["description"]
         self._start_worker(generation, event, cancel, "permission_request", None, timeout,
@@ -509,11 +518,13 @@ class DeviceBridge:
                 self.agent_identity_supported = "agent_identity" in capability_list
                 self.permission_ui_supported = "permission_ui" in capability_list
                 self.permission_scope_display_supported = "permission_scope_display" in capability_list
+                self.permission_review_only_supported = "permission_review_only" in capability_list
                 self.hello_ack_json = raw_json
                 self.hello_capabilities_received = response.get("capabilities")
                 self.hello_capabilities_recognized = [value for value in capability_list
                                                        if value in ("agent_identity", "permission_ui",
-                                                                    "permission_scope_display")]
+                                                                    "permission_scope_display",
+                                                                    "permission_review_only")]
                 if self.agent_identity_supported:
                     self.identity_legacy_reason = "Capability 'agent_identity' recognized in hello ACK"
                 elif "capabilities" not in response:
@@ -565,6 +576,7 @@ class DeviceBridge:
             self.agent_identity_supported = False
             self.permission_ui_supported = False
             self.permission_scope_display_supported = False
+            self.permission_review_only_supported = False
             self.confirmed_agent = None
             self.ack_latency_ms = None
             self.last_error = ""
@@ -611,6 +623,7 @@ permission_approval = PermissionApprovalManager(
     preference_path=default_mode_config_path(),
     log=bridge.log,
     scope_display_supported=lambda: bridge.permission_scope_display_supported,
+    review_only_supported=lambda: bridge.permission_review_only_supported,
 )
 
 
@@ -690,7 +703,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid(),
                              "host_version": HOST_VERSION,
                              "bridge_path": str(Path(__file__).resolve()),
-                             "diagnostic_schema": 5})
+                             "diagnostic_schema": 6})
         elif self.path == "/api/v1/session": self._json(200, {"token": bridge.token})
         elif self.path == "/api/v1/devices": self._json(200, {"devices": bridge.ports()})
         elif self.path == "/api/v1/status":
@@ -749,7 +762,7 @@ class Handler(BaseHTTPRequestHandler):
                 expected = {"source", "request_id", "session_id", "lifecycle_session_id",
                             "agent", "classification", "project", "operation", "description",
                             "expires_in_s", "project_root"}
-                if set(body) != expected:
+                if set(body) not in (expected, expected | {"review_only"}):
                     self._json(200, {"decision": None, "outcome": "INVALID_REQUEST"})
                     return
                 try:

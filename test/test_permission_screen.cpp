@@ -31,5 +31,13 @@ int main() {
   PermissionScreen::drawSelection(display,1,1);
   assert(display.strings==initialStrings+2);
   assert(display.roundRectFills==initialRowFills+2);
+
+  TFT_eSPI review;
+  PermissionScreen::draw(review,AgentIdentity::ClaudeCode,"sample","Review required",0,true);
+  assert(review.strings==4); // Agent, project, safety summary, and Review on Computer only.
+  assert(std::strcmp(review.drawnText[3],"Review on Computer")==0);
+  const uint32_t reviewStrings=review.strings;
+  PermissionScreen::drawSelection(review,0,1,1);
+  assert(review.strings==reviewStrings);
   return 0;
 }

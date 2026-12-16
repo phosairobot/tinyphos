@@ -39,6 +39,13 @@ int main() {
   assert(serialProtocolParse(scopedPermission,std::strlen(scopedPermission),message));
   assert(message.hasOperation && message.hasProject);
   assert(std::strcmp(message.operation,"Read: src/main.py")==0 && std::strcmp(message.project,"sample")==0);
+  const char* reviewPermission="{\"v\":1,\"id\":\"usb-10\",\"type\":\"permission_request\",\"request_id\":\"req-10\",\"session_id\":\"sess-2\",\"agent\":\"CLAUDE_CODE\",\"operation\":\"Review required\",\"project\":\"sample\",\"review_only\":true,\"expires_in_s\":40}";
+  assert(serialProtocolParse(reviewPermission,std::strlen(reviewPermission),message));
+  assert(message.hasReviewOnly && message.reviewOnly);
+  const char* invalidReviewPermission="{\"v\":1,\"id\":\"usb-11\",\"type\":\"permission_request\",\"review_only\":\"true\"}";
+  assert(!serialProtocolParse(invalidReviewPermission,std::strlen(invalidReviewPermission),message));
+  const char* duplicateReviewPermission="{\"v\":1,\"id\":\"usb-12\",\"type\":\"permission_request\",\"review_only\":true,\"review_only\":false}";
+  assert(!serialProtocolParse(duplicateReviewPermission,std::strlen(duplicateReviewPermission),message));
   const char* oversizedOperation="{\"v\":1,\"id\":\"usb-9\",\"type\":\"permission_request\",\"operation\":\"1234567890123456789012345678901234567890\"}";
   assert(!serialProtocolParse(oversizedOperation,std::strlen(oversizedOperation),message));
   const char* oversizedProject="{\"v\":1,\"id\":\"usb-9\",\"type\":\"permission_request\",\"project\":\"12345678901234567890\"}";

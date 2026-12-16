@@ -63,6 +63,7 @@ class TinyPhosApp {
   AgentIdentity displayAgent_=AgentIdentity::TinyPhos;
   AgentIdentity permissionAgent_=AgentIdentity::TinyPhos;
   uint8_t permissionSelected_=2;
+  bool permissionReviewOnly_=false;
   uint32_t permissionExpiresAt_=0;
   bool pendingAudioTransition_=false;
   SoundPattern pendingSoundPattern_=SoundPattern::NONE;

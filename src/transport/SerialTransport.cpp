@@ -195,7 +195,7 @@ void SerialTransport::remember(const char* id,const char* state,const char* erro
 void SerialTransport::queueAck(const char* id,bool duplicate,bool hello) {
   char out[TxMessageCapacity];
   if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"duplicate\":true}",id);
-  else if (hello) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\"]}",id,AppConfig::FirmwareVersion);
+  else if (hello) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\"]}",id,AppConfig::FirmwareVersion);
   else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\"}",id,AppConfig::FirmwareVersion);
   queueText(out);
 }

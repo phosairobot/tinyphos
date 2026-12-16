@@ -21,12 +21,12 @@ Host sends:
 Wio replies:
 
 ```json
-{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.9.2-interactive-companion","capabilities":["agent_identity","permission_ui","permission_scope_display"]}
+{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.9.3-interactive-companion","capabilities":["agent_identity","permission_ui","permission_scope_display","permission_review_only"]}
 ```
 
 Older firmware omits `capabilities`; hosts continue to use state-only commands. New hosts accept those legacy handshakes and report that display identity is unavailable while state control remains supported.
 
-`permission_ui` advertises the M4.2 simulator screen. `permission_scope_display` is advertised by firmware 0.9.2 and additionally guarantees that host-supplied `operation` and `project` strings are shown without truncation. Native interactive approvals are sent only when this capability was recognized in the current hello ACK.
+`permission_ui` advertises the M4.2 permission screen. `permission_scope_display` guarantees that host-supplied `operation` and `project` strings are shown without truncation. `permission_review_only` guarantees that undisplayable operations show only the **Review on Computer** action; older firmware must not receive review-only native requests. Hosts gate each extension on the exact capabilities received in the current hello ACK.
 
 The host sends one `hello` per Connect action and waits for the matching ACK; the dashboard's Hello button starts one manual retry. Firmware retains heartbeat and status support for protocol compatibility, but this host does not send those commands. A partial hello or absent host never blocks the application loop. The NORMAL screen shows only the selected agent and the lifecycle icon alongside the eyes.
 
@@ -62,6 +62,18 @@ Accepted values are `tinyPhos`, `CLAUDE_CODE`, `CODEX`, and `AUTO`. Firmware pre
 
 ```json
 {"v":1,"id":"s2","type":"ack","state":"THINKING","agent":"CODEX"}
+```
+
+## Interactive permission request
+
+The host sends the request and its pseudonymous session association over the existing serial owner. `operation` is an allowlisted exact scope for supported actions. If the operation cannot be safely presented, the host sends a generic description with `review_only:true`; capable firmware displays one selectable action, **Review on Computer**, and never exposes Allow or Deny for that request.
+
+```json
+{"v":1,"id":"q1","type":"permission_request","request_id":"p-0123456789abcde","session_id":"cc-01234567890123456789","agent":"CLAUDE_CODE","operation":"mkdir -p app","project":"sample","expires_in_s":40}
+```
+
+```json
+{"v":1,"id":"q2","type":"permission_request","request_id":"p-abcdef012345678","session_id":"cc-01234567890123456789","agent":"CLAUDE_CODE","operation":"Review required","project":"sample","review_only":true,"expires_in_s":40}
 ```
 
 Unknown or missing state names return `INVALID_STATE` and leave the current state unchanged:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import shlex
 from pathlib import Path
+from pathlib import PurePosixPath
 
 MAX_OPERATION_CHARS = 39
 MAX_PROJECT_CHARS = 19
@@ -28,7 +29,10 @@ SAFE_BASH = {
     ("git", "diff", "--name-only"): ("git_diff_names", "git diff --name-only"),
     ("pwd",): ("pwd", "pwd"),
 }
-SUPPORTED_CLASSIFICATIONS = {value[0] for value in SAFE_BASH.values()} | {"read_source_file"}
+SUPPORTED_CLASSIFICATIONS = {value[0] for value in SAFE_BASH.values()} | {
+    "read_source_file", "mkdir_directory", "review_only",
+}
+REVIEW_OPERATION = "Review required"
 
 
 def _displayable(value, maximum):
@@ -88,47 +92,92 @@ def _read_classification(tool_input, root):
     return {"classification": "read_source_file", "operation": operation}
 
 
+def _mkdir_classification(command, cwd, root):
+    if cwd != root:
+        return None
+    try:
+        tokens = tuple(shlex.split(command, posix=True))
+    except ValueError:
+        return None
+    if len(tokens) == 2 and tokens[0] == "mkdir":
+        parents, raw_path = False, tokens[1]
+        option = ""
+    elif len(tokens) == 3 and tokens[:2] == ("mkdir", "-p"):
+        parents, raw_path = True, tokens[2]
+        option = " -p"
+    else:
+        return None
+    if (not raw_path or "\\" in raw_path or raw_path.startswith(("/", "-"))
+            or any(not re.fullmatch(r"[A-Za-z0-9._-]+", part)
+                   or part in (".", "..") or part.startswith(".")
+                   for part in raw_path.split("/"))):
+        return None
+    relative = PurePosixPath(raw_path)
+    if not relative.parts or len(raw_path) > 30:
+        return None
+    try:
+        target = cwd.joinpath(*relative.parts)
+        # Refuse symlink traversal so the displayed project-relative target
+        # always names the directory that the exact command would create.
+        cursor = root
+        for part in relative.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                return None
+        resolved_target = target.resolve(strict=False)
+        resolved_target.relative_to(root)
+        if resolved_target.exists() or resolved_target.is_symlink():
+            return None
+        if not parents and not target.parent.is_dir():
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    operation = f"mkdir{option} {relative.as_posix()}"
+    if not _displayable(operation, MAX_OPERATION_CHARS):
+        return None
+    return {"classification": "mkdir_directory", "operation": operation}
+
+
 def classify_permission(payload, project_root):
-    """Return display-safe metadata, or None so Claude keeps its own approval flow."""
+    """Return allowlisted display metadata, or a detail-free review notification."""
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "PermissionRequest":
         return None
     root = _resolve_project(project_root)
     if root is None:
         return None
-    project = _project_label(root)
-    if project is None:
-        return None
-
     tool_name, tool_input = payload.get("tool_name"), payload.get("tool_input")
-    if not isinstance(tool_input, dict):
+    cwd = payload.get("cwd")
+    try:
+        actual_cwd = Path(cwd).expanduser().resolve(strict=True)
+        actual_cwd.relative_to(root)
+    except (OSError, RuntimeError, TypeError, ValueError):
         return None
+    project = _project_label(root) or "Project"
+    fallback = {"classification": "review_only", "operation": REVIEW_OPERATION,
+                "project": project, "review_only": True}
+    if not isinstance(tool_input, dict) or not isinstance(tool_name, str):
+        return fallback
     if tool_name == "Bash":
         if set(tool_input) - {"command", "description"}:
-            return None
-        cwd = payload.get("cwd")
-        try:
-            actual_cwd = Path(cwd).expanduser().resolve(strict=True)
-        except (OSError, RuntimeError, TypeError, ValueError):
-            return None
-        if actual_cwd != root:
-            return None
+            return fallback
         command = tool_input.get("command")
-        if not isinstance(command, str) or len(command) > 160:
-            return None
-        try:
-            tokens = tuple(shlex.split(command, posix=True))
-        except ValueError:
-            return None
-        found = SAFE_BASH.get(tokens)
-        if found is None:
-            return None
-        return {"classification": found[0], "operation": found[1], "project": project}
+        if isinstance(command, str) and len(command) <= 160:
+            if actual_cwd == root:
+                try:
+                    found = SAFE_BASH.get(tuple(shlex.split(command, posix=True)))
+                except ValueError:
+                    found = None
+                if found is not None and _project_label(root) is not None:
+                    return {"classification": found[0], "operation": found[1],
+                            "project": project, "review_only": False}
+            found = _mkdir_classification(command, actual_cwd, root)
+            if found is not None and _project_label(root) is not None:
+                return {**found, "project": project, "review_only": False}
     if tool_name == "Read":
         found = _read_classification(tool_input, root)
-        if found is None:
-            return None
-        return {**found, "project": project}
-    return None
+        if found is not None and _project_label(root) is not None:
+            return {**found, "project": project, "review_only": False}
+    return fallback
 
 
 def classification_is_supported(classification):
@@ -141,6 +190,13 @@ def operation_matches_classification(classification, operation):
     labels = {kind: label for kind, label in SAFE_BASH.values()}
     if classification in labels:
         return operation == labels[classification]
+    if classification == "mkdir_directory":
+        return (re.fullmatch(r"mkdir(?: -p)? [A-Za-z0-9_./-]+", operation) is not None
+                and len(operation) <= MAX_OPERATION_CHARS
+                and all(part not in ("", ".", "..") and not part.startswith(".")
+                        for part in operation.split(" ")[-1].split("/")))
+    if classification == "review_only":
+        return operation == REVIEW_OPERATION
     if classification != "read_source_file" or not operation.startswith("Read: "):
         return False
     match = re.fullmatch(r"Read: ([A-Za-z0-9_./-]+?)(?: L([1-9][0-9]*)-([1-9][0-9]*))?", operation)

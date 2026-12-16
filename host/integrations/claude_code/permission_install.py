@@ -24,7 +24,9 @@ from preferences import load_preferences, update_preferences
 
 ADAPTER = Path(__file__).with_name("permission_adapter.py").resolve()
 HOOK_TIMEOUTS = {"PermissionRequest": 80, "Interrupt": 2, "SessionEnd": 1}
-MATCHERS = {"PermissionRequest": "Bash", "Interrupt": "", "SessionEnd": ""}
+# PermissionRequest must observe every tool so unsupported requests can be
+# surfaced as review-only notices. The adapter still classifies locally.
+MATCHERS = {"PermissionRequest": "", "Interrupt": "", "SessionEnd": ""}
 
 
 def configured_events(version):
@@ -77,6 +79,32 @@ def _find(settings, event, adapter_path=None):
             for entry in group["hooks"] if _is_owned(entry, adapter_path)]
 
 
+def _owned_entries(settings, event, adapter_path=None):
+    hooks = settings.get("hooks", {})
+    groups = hooks.get(event, []) if isinstance(hooks, dict) else []
+    if not isinstance(groups, list):
+        return []
+    return [(group, entry) for group in groups if isinstance(group, dict)
+            and isinstance(group.get("hooks"), list)
+            for entry in group["hooks"] if _is_owned(entry, adapter_path)]
+
+
+def _without_owned(groups, adapter_path):
+    result = []
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+            result.append(group)
+            continue
+        kept = [entry for entry in group["hooks"] if not _is_owned(entry, adapter_path)]
+        if len(kept) == len(group["hooks"]):
+            result.append(group)
+        elif kept or set(group) - {"matcher", "hooks"}:
+            clone = dict(group)
+            clone["hooks"] = kept
+            result.append(clone)
+    return result
+
+
 def install_project(project, python_executable=None, adapter_path=None, events=None):
     target = project_settings(project)
     settings = _read_settings(target)
@@ -95,19 +123,25 @@ def install_project(project, python_executable=None, adapter_path=None, events=N
         groups = hooks.get(event, [])
         if not isinstance(groups, list):
             raise RuntimeError(f"Existing {event} hook setting is not a list; left unchanged")
-        if _find(settings, event, adapter_path):
+        owned = _owned_entries(settings, event, adapter_path)
+        desired = _find(settings, event, adapter_path)
+        if len(owned) == 1 and len(desired) == 1:
             continue
-        addition = {"type": "command", "command": command, "timeout": HOOK_TIMEOUTS[event]}
+        if owned:
+            entry = desired[0][1] if desired else owned[0][1]
+            groups = _without_owned(groups, adapter_path)
+        else:
+            entry = {"type": "command", "command": command, "timeout": HOOK_TIMEOUTS[event]}
         group = next((item for item in groups if isinstance(item, dict)
                       and item.get("matcher", "") == MATCHERS[event]
                       and isinstance(item.get("hooks"), list)), None)
         if group is None:
-            group = {"hooks": [addition]}
+            group = {"hooks": [entry]}
             if MATCHERS[event]:
                 group["matcher"] = MATCHERS[event]
             groups.append(group)
         else:
-            group["hooks"].append(addition)
+            group["hooks"].append(entry)
         hooks[event] = groups
         updated += 1
     if not updated:

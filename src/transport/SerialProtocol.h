@@ -16,6 +16,7 @@ struct SerialProtocolMessage {
   uint16_t expiresInSeconds;
   int version;
   bool hasState,hasAgent,hasRequestId,hasSessionId,hasDescription,hasOperation,hasProject,hasChoice,hasExpires;
+  bool hasReviewOnly,reviewOnly;
   bool descriptionTruncated;
 };
 

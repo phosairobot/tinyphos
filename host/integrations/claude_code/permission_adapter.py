@@ -38,12 +38,8 @@ def normalize_request(payload, project_root):
     if not isinstance(payload, dict) or payload.get("hook_event_name") != HOOK_EVENT:
         return None
     raw_session = payload.get("session_id")
-    tool_name = payload.get("tool_name")
-    tool_input = payload.get("tool_input")
     if (not isinstance(raw_session, str) or not raw_session.strip() or len(raw_session) > 256
             or any(ord(char) < 32 for char in raw_session)):
-        return None
-    if not isinstance(tool_input, dict):
         return None
     classified = classify_permission(payload, project_root)
     if classified is None:
@@ -60,6 +56,7 @@ def normalize_request(payload, project_root):
         "project": classified["project"],
         "operation": label,
         "description": label,
+        "review_only": classified["review_only"],
         "expires_in_s": 40,
         "project_root": str(project),
     }

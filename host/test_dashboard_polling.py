@@ -23,6 +23,14 @@ class DashboardPollingTests(unittest.TestCase):
         self.assertIn('self.path == "/api/v1/permission-demo"', bridge)
         self.assertIn('<script src="/dashboard/polling.js"></script>', dashboard)
 
+    def test_dashboard_has_persistent_accessible_theme_switch(self):
+        dashboard = (ROOT / "host" / "dashboard" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="themeToggle"', dashboard)
+        self.assertIn('aria-label="Switch to light theme"', dashboard)
+        self.assertIn(':root[data-theme="light"]', dashboard)
+        self.assertIn("localStorage.setItem('tinyPhosTheme'", dashboard)
+        self.assertIn("$('themeToggle').onclick=", dashboard)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,19 +42,44 @@ class PermissionAdapterTests(unittest.TestCase):
         self.assertNotIn("transcript_path", request)
         self.assertEqual(request["expires_in_s"], 40)
 
-    def test_unsupported_ambiguous_sensitive_or_expanded_requests_abstain(self):
+    def test_unsupported_ambiguous_sensitive_or_expanded_requests_are_review_only(self):
         for change in (
             {"tool_input": {"command": "git status --short && touch x"}},
             {"tool_input": {"command": "git -C /tmp status --short"}},
             {"tool_input": {"command": "git diff --stat", "timeout": 3000}},
-            {"cwd": "/tmp"},
             {"tool_name": "Write", "tool_input": {"file_path": "src/main.py", "content": "..."}},
         ):
             fixture = dict(self.fixture)
             fixture.update(change)
-            self.assertIsNone(normalize_request(fixture, self.project))
+            request = normalize_request(fixture, self.project)
+            self.assertTrue(request["review_only"])
+            self.assertEqual(request["classification"], "review_only")
+            self.assertEqual(request["operation"], "Review required")
+            self.assertNotIn("tool_input", request)
+        self.assertIsNone(normalize_request({**self.fixture, "cwd": "/tmp"}, self.project))
         self.assertIsNone(normalize_request([], self.project))
         self.assertIsNone(normalize_request(self.fixture, self.project / "missing"))
+
+    def test_safe_directory_creation_displays_exact_project_relative_destination(self):
+        for command in ("mkdir app", "mkdir -p src/my_app"):
+            fixture = {**self.fixture, "tool_input": {"command": command}}
+            request = normalize_request(fixture, self.project)
+            self.assertFalse(request["review_only"])
+            self.assertEqual(request["classification"], "mkdir_directory")
+            self.assertEqual(request["operation"], command)
+            self.assertEqual(request["project"], self.project.name)
+
+    def test_directory_creation_classifier_rejects_escape_existing_or_ambiguous_paths(self):
+        outside = self.project.parent / (self.project.name + "-outside")
+        outside.mkdir()
+        (self.project / "link").symlink_to(outside, target_is_directory=True)
+        (self.project / "existing").mkdir()
+        for command in ("mkdir ../outside", "mkdir /tmp/no", "mkdir -p link/escape",
+                        "mkdir existing", "mkdir --help", "mkdir app other",
+                        "mkdir -p .hidden"):
+            request = normalize_request({**self.fixture, "tool_input": {"command": command}}, self.project)
+            self.assertTrue(request["review_only"], command)
+        outside.rmdir()
 
     def test_source_read_classification_requires_full_non_sensitive_in_project_path(self):
         source = self.project / "src" / "app.py"
@@ -70,9 +95,9 @@ class PermissionAdapterTests(unittest.TestCase):
         secret = self.project / ".env"
         secret.write_text("SECRET=not-forwarded", encoding="utf-8")
         fixture["tool_input"] = {"file_path": str(secret)}
-        self.assertIsNone(normalize_request(fixture, self.project))
+        self.assertTrue(normalize_request(fixture, self.project)["review_only"])
         fixture["tool_input"] = {"file_path": str(self.project.parent / "outside.py")}
-        self.assertIsNone(normalize_request(fixture, self.project))
+        self.assertTrue(normalize_request(fixture, self.project)["review_only"])
 
         scoped_fixture = {**fixture, "tool_input": {"file_path": str(source), "offset": 4, "limit": 12}}
         scoped = normalize_request(scoped_fixture, self.project)
@@ -82,7 +107,7 @@ class PermissionAdapterTests(unittest.TestCase):
         credentials.parent.mkdir()
         credentials.write_text("never forward", encoding="utf-8")
         fixture["tool_input"] = {"file_path": str(credentials)}
-        self.assertIsNone(normalize_request(fixture, self.project))
+        self.assertTrue(normalize_request(fixture, self.project)["review_only"])
 
     def test_bash_allowlist_rejects_shell_operators_arguments_and_other_working_directories(self):
         for command in (
@@ -93,11 +118,11 @@ class PermissionAdapterTests(unittest.TestCase):
             "python -m pytest",
         ):
             fixture = {**self.fixture, "tool_input": {"command": command}}
-            self.assertIsNone(normalize_request(fixture, self.project))
+            self.assertTrue(normalize_request(fixture, self.project)["review_only"])
         nested = self.project / "nested"
         nested.mkdir()
         fixture = {**self.fixture, "cwd": str(nested)}
-        self.assertIsNone(normalize_request(fixture, self.project))
+        self.assertTrue(normalize_request(fixture, self.project)["review_only"])
 
     def test_long_operation_or_unrepresentable_project_abstains_instead_of_truncating(self):
         deep = self.project / "src" / ("a" * 32 + ".py")
@@ -105,10 +130,12 @@ class PermissionAdapterTests(unittest.TestCase):
         deep.write_text("pass", encoding="utf-8")
         fixture = {**self.fixture, "tool_name": "Read",
                    "tool_input": {"file_path": str(deep)}}
-        self.assertIsNone(normalize_request(fixture, self.project))
+        self.assertTrue(normalize_request(fixture, self.project)["review_only"])
         long_project = self.project / "this-project-name-will-not-fit"
         long_project.mkdir()
-        self.assertIsNone(normalize_request(self.fixture, long_project))
+        long_label = normalize_request({**self.fixture, "cwd": str(long_project)}, long_project)
+        self.assertTrue(long_label["review_only"])
+        self.assertEqual(long_label["project"], "Project")
 
     def test_only_explicit_physical_allow_or_deny_produce_native_decisions(self):
         allow = json.loads(decision_output({"decision": "ALLOW_ONCE"}))

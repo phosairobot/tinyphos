@@ -29,5 +29,13 @@ int main(int argc,char** argv) {
     snprintf(path,sizeof(path),"%s/%u_%u.ppm",argv[1],a,selected);
     if (!display.writePpm(path)) return 4;
   }
+  for (uint8_t a=0;a<2;a++) {
+    TFT_eSPI display;
+    display.fillScreen(TFT_BLACK);
+    PermissionScreen::draw(display,agents[a],"tinyphos","Review required",0,true);
+    char path[512];
+    snprintf(path,sizeof(path),"%s/%u_review.ppm",argv[1],a);
+    if (!display.writePpm(path)) return 5;
+  }
   return 0;
 }
