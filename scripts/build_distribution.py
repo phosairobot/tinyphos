@@ -12,7 +12,7 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-VERSION = "0.12.4-informative-permissions"
+VERSION = "0.15.0-web-agent-configuration"
 ARCHIVE_ROOT = f"tinyPhos-{VERSION}"
 ROOT_ITEMS = (
     ".gitignore", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "platformio.ini",

@@ -78,6 +78,20 @@ Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware r
 - [x] Give interactive approvals priority and gate notice delivery on the firmware `permission_notice` capability.
 - [ ] Owner validation: upload firmware `0.9.5-nonblocking-review-notices` and test real Claude Code and Codex prompts with physical Wio hardware.
 
+### M4.5/M4.5b — Production Control Center and web agent configuration (owner-tested)
+
+- [x] Simplify the default dashboard for end users while retaining agent activity, readiness, permission status, theme, modes, and manual controls.
+- [x] Add authenticated web configuration for Claude Code and Codex hooks using the shared Python installation service, with project/global lifecycle hooks and opt-in project-only approval hooks.
+- [x] Provide native folder selection where supported, path fallback, verification, repair/update, and selective removal with backup and confirmation safeguards.
+- [x] Owner tested web-based hook management. Automated tests cover installers, REST security, project paths, settings preservation, backups, uninstall, and platform-specific selection behavior.
+
+### M4.6 — Interactive Companion stable release
+
+- [x] Preserve the owner-tested M4.5b baseline as an archive and annotated stable tag.
+- [x] Update release documentation and the source distribution package; report automated checks separately from hardware validation.
+- [ ] Integrate to `dev` only after host tests, firmware regression tests, PlatformIO build, and distribution audit pass.
+- [ ] Keep live Claude/Codex permission decisions and firmware 0.9.5 review notices as project-owner physical/live validation items.
+
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 
 - [x] Support MANUAL, CLAUDE CODE, CODEX and AUTO modes through one host bridge and one USB connection.

@@ -1,5 +1,9 @@
 # Preserved firmware baselines
 
+## Owner-tested interactive companion baseline — host `0.15.0-web-agent-configuration`, firmware `0.9.5-nonblocking-review-notices`
+
+Source archive: `backups/tinyPhos-0.15.0-web-agent-configuration.tar.gz`; SHA-256: `79fbd3ca1622f891dff7b9160a2091407f4861cb5c758472e189ef83469f4da4`. Annotated tag: `stable-0.15.0-web-agent-configuration`. This captures the owner-tested M4.5b source before M4.6 release-documentation changes. It contains source only, not compiled firmware. The M4.6 PlatformIO build size is reported in `RELEASE_NOTES.md`.
+
 ## Stable multi-agent baseline — host `0.10.1-handshake-diagnostics`, firmware `0.9.0-agent-display`
 
 The hardware-validated source baseline is Git commit `430cbd9` on `feature/codex-integration`. A local source archive is stored at `backups/tinyphos-0.10.1-multi-agent.tar.gz`; it contains tracked source only and is excluded from distribution archives. SHA-256: `83ca4f5e3c4f4c75cfc198c927a53aeb90d6703b7fff26a69ccdc3a7c4c73b94`. The Wio displays agent identities and state icons; Claude Code and Codex events share the host bridge and AUTO coordination. Host tests passed (91); firmware host-side tests and PlatformIO build passed. The baseline uses 9,208 bytes static RAM and 93,392 bytes Flash. No compiled firmware is included in the source archive.

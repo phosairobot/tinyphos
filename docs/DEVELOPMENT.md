@@ -1,5 +1,7 @@
 # Development and testing
 
+For user-facing changes and release verification, see [Release notes](RELEASE_NOTES.md).
+
 ## Stack and tools
 
 - Seeed Studio Wio Terminal and its Arduino framework.

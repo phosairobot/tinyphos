@@ -1,5 +1,11 @@
 # Architecture
 
+## Production Control Center and agent configuration (M4.5–M4.6)
+
+The production dashboard presents device connection and compatibility, operating mode, agent readiness and activity, active permission status, actionable errors, and a light/dark theme. Manual eye-state controls appear only in MANUAL mode. Development simulators, protocol logs and transport diagnostics remain in internal troubleshooting and test surfaces rather than the default dashboard. Dashboard reads use cached host state and do not add USB traffic.
+
+Claude Code and Codex setup uses the existing authenticated loopback REST service and shared Python installation service, also used by standalone `setup.py`. The service validates canonical project paths and invokes only the existing narrowly scoped installers; it does not expose filesystem browsing or command execution. Installers preserve unrelated settings and hooks, back up configuration, and atomically replace files. Global changes and uninstall require confirmation. Lifecycle hooks can be project- or user-global; interactive approval hooks are project-only and opt-in. The UI reports settings verification separately from native trust or runtime readiness. Trust remains in each agent's native workflow, and tinyPhos does not alter sandbox or approval policies.
+
 ## Milestone 1 data flow
 
 `TinyPhosApp` is the cooperative scheduler. It services LIS3DHTR at a 10 ms gate (100 Hz), debounced buttons every loop, and drawing at a 33 ms gate. `MotionController` gets all three acceleration axes in g from `Wire1`; `MotionProcessor` maintains a dt-aware gravity low-pass, derives dynamic acceleration by subtraction, maps gravity relative to the neutral reference, and adds a separately filtered shake response. No final gaze low-pass is applied. The accelerometer is sampled independently of drawing. `ButtonController` emits one short or long event per press. `EyeRenderer` owns drawing and blink scheduling; `GazeGeometry.h` constrains the pupil disk to the eye ellipse. It has no sensor or transport dependency.
