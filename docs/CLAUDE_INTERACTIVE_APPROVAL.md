@@ -2,6 +2,8 @@
 
 This optional prototype lets the Wio Terminal answer a narrowly supported Claude Code permission request. It is separate from the lifecycle hook and is disabled by default. It does not replace Claude Code's native trust, permission, or approval controls.
 
+**M4.4a review notices:** Review-only requests return immediately with no hook decision. When firmware advertises `permission_notice`, tinyPhos displays a separate informational notice on the Wio; dismissing it locally cannot allow or deny an operation. Correlated lifecycle completion/cancellation or the bounded notice timeout clears the display. Interactive Allow Once/Deny requests continue to use the single explicit approval slot. Physical validation of firmware 0.9.5 is still required.
+
 ## Compatibility and installation
 
 The official Claude Code `PermissionRequest` command hook receives the tool name and input, but it does not include `tool_use_id`. tinyPhos therefore creates a one-use opaque request ID and correlates it with a stable pseudonymous alias of the native `session_id`. A physical response must match both IDs.

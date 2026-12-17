@@ -19,9 +19,12 @@ class PermissionApprovalTests(unittest.TestCase):
                            claude_permission_hook_version="2.1.346")
         self.connected = True
         self.capable = True
+        self.notifications = []
         self.manager = PermissionApprovalManager(
             self.send_request, self.send_cancel, lambda: self.connected,
-            lambda: self.capable, self.preference_path, timeout_seconds=.06)
+            lambda: self.capable, self.preference_path, timeout_seconds=.06,
+            notification_supported=lambda: True,
+            enqueue_notice=lambda request: self.notifications.append(dict(request)) or True)
         self.sent = []
         self.cancelled = []
 
@@ -143,25 +146,23 @@ class PermissionApprovalTests(unittest.TestCase):
         thread.join(1)
         self.assertEqual(output[0]["decision"], "DENY")
 
-    def test_review_only_request_ignores_allow_and_deny_then_abstains_on_review(self):
+    def test_review_only_request_queues_notice_immediately_without_decision_or_pending_slot(self):
         request = self.request()
         request.update(classification="review_only", operation="Review required",
                        description="Review required", review_only=True,
                        presentation_category="other_operations")
-        result = []
-        thread = threading.Thread(target=lambda: result.append(self.manager.process(request)))
-        thread.start()
-        while not self.manager.status()["pending"]:
-            time.sleep(.001)
-        self.assertTrue(self.respond(request, "allow_once"))
-        self.assertTrue(self.manager.status()["pending"])
-        self.assertTrue(self.respond(request, "deny"))
-        self.assertTrue(self.manager.status()["pending"])
-        self.assertTrue(self.respond(request, "review_on_computer"))
-        thread.join(1)
-        self.assertFalse(thread.is_alive())
-        self.assertIsNone(result[0]["decision"])
-        self.assertEqual(result[0]["outcome"], "REVIEW_ON_COMPUTER")
+        started = time.monotonic()
+        result = self.manager.process(request)
+        self.assertLess(time.monotonic() - started, .02)
+        self.assertIsNone(result["decision"])
+        self.assertEqual(result["outcome"], "NOTICE_QUEUED")
+        self.assertFalse(self.manager.status()["pending"])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(self.notifications), 1)
+        self.assertTrue(self.notifications[0]["review_only"])
+        self.assertFalse(self.manager.handle_device_message({
+            "type": "permission_response", "request_id": request["request_id"],
+            "session_id": request["session_id"], "choice": "allow_once"}))
 
     def test_mkdir_directory_requires_safe_display_classification(self):
         request = self.request()

@@ -61,13 +61,15 @@ bool TinyPhosApp::handlePermissionMessage(const SerialProtocolMessage& message,v
 
 bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
   if (!strcmp(message.type,"permission_cancel")) {
-    if (!permissionActive() || strcmp(permissionRequestId_,message.requestId) ||
+    if ((!permissionActive() && !noticeActive()) || strcmp(permissionRequestId_,message.requestId) ||
         strcmp(permissionSessionId_,message.sessionId)) return true;
-    closePermission(false);
+    if (noticeActive()) closeNotice();
+    else closePermission(false);
     return true;
   }
   if (mode_!=DiagnosticMode::Normal) return false;
-  if (permissionActive()) return false;
+  const bool informationalNotice=!strcmp(message.type,"permission_notice");
+  if (permissionActive()) return informationalNotice; // Approval remains visible; informational notices are safely dropped.
   if (message.descriptionTruncated || (message.hasOperation!=message.hasProject)) return false;
   AgentIdentity agent;
   if (!parseAgentIdentity(message.agent,agent) || agent==AgentIdentity::TinyPhos || agent==AgentIdentity::Auto) return false;
@@ -76,6 +78,7 @@ bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
   const bool reviewOnly=message.hasReviewOnly && message.reviewOnly;
   const char* category=message.hasCategory?PermissionScreen::categoryLabel(message.category):nullptr;
   if (reviewOnly && (!message.hasOperation || !message.hasProject || strcmp(operation,"Review required"))) return false;
+  if (informationalNotice && (!reviewOnly || !message.hasCategory || !category)) return false;
   if (message.hasCategory && (!reviewOnly || !category)) return false;
   if (!*operation || !*project || strlen(operation)>39 || strlen(project)>19) return false;
   for (const unsigned char* p=reinterpret_cast<const unsigned char*>(operation);*p;p++)
@@ -91,9 +94,10 @@ bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
   else permissionCategory_[0]='\0';
   permissionAgent_=agent;
   permissionReviewOnly_=reviewOnly;
+  permissionNotice_=informationalNotice;
   permissionSelected_=reviewOnly?0:2; // Review is the only choice for undisplayable operations.
   permissionExpiresAt_=millis()+static_cast<uint32_t>(message.expiresInSeconds)*1000UL;
-  displayMode_=DisplayMode::Permission;
+  displayMode_=informationalNotice?DisplayMode::Notice:DisplayMode::Permission;
   agentDisplay_.setAgent(permissionAgent_);
   display_.fillScreen(TFT_BLACK);
   drawPermissionScreen();
@@ -107,6 +111,21 @@ void TinyPhosApp::closePermission(bool sendCancel) {
   permissionRequestId_[0]=permissionSessionId_[0]=permissionDescription_[0]='\0';
   permissionOperation_[0]=permissionProject_[0]=permissionCategory_[0]='\0';
   permissionReviewOnly_=false;
+  permissionNotice_=false;
+  eyes_.clearAndInvalidate();
+  eyes_.update(millis());
+  agentDisplay_.setAgent(displayAgent_);
+  agentDisplay_.invalidate();
+  agentDisplay_.update();
+}
+
+void TinyPhosApp::closeNotice() {
+  if (!noticeActive()) return;
+  displayMode_=DisplayMode::Normal;
+  permissionRequestId_[0]=permissionSessionId_[0]=permissionDescription_[0]='\0';
+  permissionOperation_[0]=permissionProject_[0]=permissionCategory_[0]='\0';
+  permissionReviewOnly_=false;
+  permissionNotice_=false;
   eyes_.clearAndInvalidate();
   eyes_.update(millis());
   agentDisplay_.setAgent(displayAgent_);
@@ -116,7 +135,7 @@ void TinyPhosApp::closePermission(bool sendCancel) {
 
 void TinyPhosApp::drawPermissionScreen() {
   PermissionScreen::draw(display_,permissionAgent_,permissionProject_,permissionOperation_,permissionSelected_,permissionReviewOnly_,
-                         permissionCategory_[0]?permissionCategory_:nullptr);
+                         permissionCategory_[0]?permissionCategory_:nullptr,permissionNotice_);
 }
 
 bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent) {
@@ -363,7 +382,10 @@ void TinyPhosApp::update(uint32_t now) {
   }
 
   const JoystickEvent joystickEvent=joystick_.update(now);
-  if (permissionActive()) {
+  if (noticeActive()) {
+    if (joystickEvent==JoystickEvent::Press || joystickEvent==JoystickEvent::Left) closeNotice();
+    if (noticeActive() && static_cast<int32_t>(now-permissionExpiresAt_)>=0) closeNotice();
+  } else if (permissionActive()) {
     if (joystickEvent==JoystickEvent::Up && permissionSelected_>0) {
       const uint8_t previous=permissionSelected_--;
       PermissionScreen::drawSelection(display_,previous,permissionSelected_);

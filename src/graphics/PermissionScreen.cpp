@@ -23,7 +23,7 @@ void drawRow(TFT_eSPI& display,uint8_t row,bool active,bool reviewOnly=false,int
 }
 }
 
-void PermissionScreen::draw(TFT_eSPI& display,AgentIdentity agent,const char* project,const char* operation,uint8_t selected,bool reviewOnly,const char* category) {
+void PermissionScreen::draw(TFT_eSPI& display,AgentIdentity agent,const char* project,const char* operation,uint8_t selected,bool reviewOnly,const char* category,bool informationalNotice) {
   const int16_t x=PanelX,y=reviewOnly?ReviewPanelY:PanelY,w=PanelW,h=reviewOnly?ReviewPanelH:PanelH;
   display.fillRoundRect(x,y,w,h,7,Black);
   display.drawRoundRect(x,y,w,h,7,TFT_WHITE);
@@ -37,6 +37,7 @@ void PermissionScreen::draw(TFT_eSPI& display,AgentIdentity agent,const char* pr
     centered(display,"Operation category",y+77,1);
     centered(display,category,y+94,2);
     for (uint8_t row=0;row<1;row++) drawRow(display,row,row==selected,true,139);
+    if (informationalNotice) centered(display,"Press center to dismiss",y+174,1);
   } else {
     centered(display,operation?operation:"Review on Computer",y+46,1);
     for (uint8_t row=0;row<(reviewOnly?1:3);row++) drawRow(display,row,row==selected,reviewOnly);

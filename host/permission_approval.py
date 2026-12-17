@@ -16,13 +16,16 @@ class PermissionApprovalManager:
     def __init__(self, send_request, send_cancel, is_connected, capability_supported,
                  preference_path, log=None, timeout_seconds=40,
                  scope_display_supported=lambda: True,
-                 review_only_supported=lambda: True):
+                 review_only_supported=lambda: True,
+                 notification_supported=lambda: False, enqueue_notice=None):
         self._send_request = send_request
         self._send_cancel = send_cancel
         self._is_connected = is_connected
         self._capability_supported = capability_supported
         self._scope_display_supported = scope_display_supported
         self._review_only_supported = review_only_supported
+        self._notification_supported = notification_supported
+        self._enqueue_notice = enqueue_notice
         self._preference_path = preference_path
         self._log = log
         self._timeout_seconds = max(1, min(40, int(timeout_seconds)))
@@ -98,6 +101,7 @@ class PermissionApprovalManager:
                 "firmware_supported": bool(self._capability_supported()),
                 "scope_display_supported": bool(self._scope_display_supported()),
                 "review_only_supported": bool(self._review_only_supported()),
+                "permission_notice_supported": bool(self._notification_supported()),
                 "device_connected": bool(self._is_connected()),
                 "pending": bool(pending),
                 "physical_request_pending": self._active is not None,
@@ -128,10 +132,22 @@ class PermissionApprovalManager:
             self._record(request, "REVIEW_ONLY_UNSUPPORTED")
             self._diagnostic("review-only capability unavailable", request)
             return {"decision": None, "outcome": "REVIEW_ONLY_UNSUPPORTED"}
+        if request.get("review_only") is True and not self._notification_supported():
+            self._record(request, "NOTICE_UNSUPPORTED")
+            self._diagnostic("permission notice capability unavailable", request)
+            return {"decision": None, "outcome": "NOTICE_UNSUPPORTED"}
         if not self._valid_request(request):
             self._record(request, "INVALID_REQUEST")
             self._diagnostic("invalid permission request metadata or scope", request)
             return {"decision": None, "outcome": "INVALID_REQUEST"}
+
+        if request.get("review_only") is True:
+            queued = bool(self._enqueue_notice and self._enqueue_notice(request))
+            outcome = "NOTICE_QUEUED" if queued else "NOTICE_UNAVAILABLE"
+            self._record(request, outcome)
+            if not queued:
+                self._diagnostic("permission notice was not queued; native prompt remains available", request)
+            return {"decision": None, "outcome": outcome}
 
         started = time.monotonic()
         pending = dict(request)
@@ -233,6 +249,9 @@ class PermissionApprovalManager:
                 and re.fullmatch(r"[A-Za-z0-9_.-]{1,19}", request["project"]) is not None
                 and isinstance(request.get("description"), str)
                 and isinstance(request.get("project_root"), str)
+                and (request.get("tool_name") is None or
+                     (isinstance(request.get("tool_name"), str)
+                      and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", request["tool_name"]) is not None))
                 and type(request.get("expires_in_s")) is int
                 and 1 <= request["expires_in_s"] <= 40)
 

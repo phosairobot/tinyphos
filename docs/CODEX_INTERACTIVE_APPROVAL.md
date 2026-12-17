@@ -2,6 +2,8 @@
 
 Codex interactive approval is an optional project-level integration that lets the Wio Terminal present eligible permission requests. It is disabled by default and shares the existing one-request-at-a-time permission manager with Claude Code.
 
+**M4.4a review notices:** Review-only requests return immediately with no hook decision, so Codex's native prompt is not held open for joystick input. If connected firmware advertises `permission_notice`, a separate Wio information notice displays a fixed operation category, agent, project and Review on Computer. Local joystick dismissal produces no response and cannot authorize or deny the operation. Correlated lifecycle resolution/cancellation or the bounded display timeout clears it. Firmware 0.9.5 is required for physical notice display; the owner must upload and validate it.
+
 ## Compatibility and native contract
 
 The installed Codex CLI is `0.177.4`; `codex features list` reports `hooks` as stable. The native `PermissionRequest` command hook runs when Codex is about to ask for tool approval. It receives JSON on standard input, including `hook_event_name`, `session_id`, `cwd`, `tool_name`, and `tool_input` for the operation. The adapter does not depend on prompts, transcript files, or development-only APIs.

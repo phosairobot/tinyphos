@@ -14,6 +14,7 @@ from unittest.mock import patch
 import bridge as bridge_module
 from integrations.claude_code import permission_adapter, permission_install
 from permission_approval import PermissionApprovalManager
+from permission_notifications import PermissionNotificationQueue
 from preferences import update_preferences
 
 
@@ -33,7 +34,7 @@ class MockUsb:
     def write(self, wire):
         self.writes.append(wire)
         command = json.loads(wire)
-        if command["type"] in ("permission_request", "permission_cancel"):
+        if command["type"] in ("permission_request", "permission_cancel", "permission_notice"):
             flag = "permission_request" if command["type"] == "permission_request" else "permission_cancel"
             ack = {"v": 1, "id": command["id"], "type": "ack", flag: True}
             self.rx.put((json.dumps(ack, separators=(",", ":")) + "\n").encode())
@@ -66,6 +67,7 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
             device.permission_ui_supported = True
             device.permission_scope_display_supported = True
             device.permission_review_only_supported = True
+            device.permission_notice_supported = True
             device.permission_categories_supported = True
             device.generation = 1
             device.timeout_seconds = 2
@@ -73,13 +75,18 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
             reader = threading.Thread(target=device._serial_reader,
                                       args=(usb, device.generation, device._reader_stop), daemon=True)
             reader.start()
+            notifications = PermissionNotificationQueue(
+                send_notice=device.send_permission_notice, send_cancel=device.send_permission_cancel,
+                is_connected=device.is_connected, display_seconds=2)
             manager = PermissionApprovalManager(
                 send_request=device.send_permission_request,
                 send_cancel=device.send_permission_cancel,
                 is_connected=device.is_connected,
                 capability_supported=lambda: device.permission_ui_supported,
                 preference_path=prefs, timeout_seconds=3,
-                scope_display_supported=lambda: device.permission_scope_display_supported)
+                scope_display_supported=lambda: device.permission_scope_display_supported,
+                notification_supported=lambda: device.permission_notice_supported,
+                enqueue_notice=notifications.enqueue)
             device.permission_event_handler = manager.handle_device_message
             demo = bridge_module.PermissionDemo()
 
@@ -100,7 +107,8 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
             base = f"http://127.0.0.1:{server.server_port}"
             with patch.object(bridge_module, "bridge", device), \
                     patch.object(bridge_module, "permission_approval", manager), \
-                    patch.object(bridge_module, "permission_demo", demo):
+                    patch.object(bridge_module, "permission_demo", demo), \
+                    patch.object(bridge_module, "permission_notifications", notifications):
                 server_thread = threading.Thread(target=server.serve_forever, daemon=True)
                 server_thread.start()
                 result = []
@@ -148,30 +156,24 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                     review_hook = threading.Thread(target=lambda: review_result.append(
                         permission_adapter.request_decision(review_request, base=base)), daemon=True)
                     review_hook.start()
+                    review_hook.join(.5)
+                    self.assertFalse(review_hook.is_alive(), "review-only hook waited for joystick input")
+                    self.assertEqual(review_result, [""])
                     deadline = time.monotonic() + 3
-                    while sum(json.loads(wire).get("type") == "permission_request"
-                              for wire in usb.writes) < 2 and time.monotonic() < deadline:
+                    while not any(json.loads(wire).get("type") == "permission_notice"
+                                  for wire in usb.writes) and time.monotonic() < deadline:
                         time.sleep(.005)
                     review_wire = next(json.loads(wire) for wire in reversed(usb.writes)
-                                       if json.loads(wire).get("type") == "permission_request")
+                                       if json.loads(wire).get("type") == "permission_notice")
                     self.assertTrue(review_wire["review_only"])
                     self.assertEqual(review_wire["operation"], "Review required")
                     self.assertEqual(review_wire["category"], "file_creation")
                     self.assertEqual(review_wire["project"], "sample")
                     self.assertNotIn("private test contents", json.dumps(review_wire))
-                    response = {"v": 1, "id": "perm-" + review_request["request_id"],
-                                "type": "permission_response", "request_id": review_request["request_id"],
-                                "session_id": review_request["session_id"], "choice": "allow_once"}
-                    usb.rx.put((json.dumps(response, separators=(",", ":")) + "\n").encode())
-                    time.sleep(.03)
-                    self.assertTrue(manager.status()["pending"])
-                    response["id"] = "perm-review-" + review_request["request_id"]
-                    response["choice"] = "review_on_computer"
-                    usb.rx.put((json.dumps(response, separators=(",", ":")) + "\n").encode())
-                    review_hook.join(4)
-                    self.assertFalse(review_hook.is_alive())
-                    self.assertEqual(review_result[0], "")
-                    self.assertEqual(manager.status()["outcome"], "REVIEW_ON_COMPUTER")
+                    self.assertFalse(manager.status()["pending"])
+                    self.assertEqual(manager.status()["outcome"], "NOTICE_QUEUED")
+                    self.assertFalse(any(json.loads(wire).get("type") == "permission_response"
+                                         for wire in usb.writes))
                 finally:
                     server.shutdown()
                     server.server_close()

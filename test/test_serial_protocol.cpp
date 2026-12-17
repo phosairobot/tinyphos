@@ -45,6 +45,9 @@ int main() {
   const char* categorizedReview="{\"v\":1,\"id\":\"usb-12\",\"type\":\"permission_request\",\"operation\":\"Review required\",\"project\":\"sample\",\"review_only\":true,\"category\":\"running_tests\"}";
   assert(serialProtocolParse(categorizedReview,std::strlen(categorizedReview),message));
   assert(message.hasCategory && std::strcmp(message.category,"running_tests")==0);
+  const char* notice="{\"v\":1,\"id\":\"usb-13\",\"type\":\"permission_notice\",\"request_id\":\"notice-13\",\"session_id\":\"sess-2\",\"agent\":\"CODEX\",\"operation\":\"Review required\",\"project\":\"sample\",\"review_only\":true,\"category\":\"running_tests\",\"expires_in_s\":15}";
+  assert(serialProtocolParse(notice,std::strlen(notice),message));
+  assert(std::strcmp(message.type,"permission_notice")==0 && message.hasCategory && message.reviewOnly);
   const char* invalidReviewPermission="{\"v\":1,\"id\":\"usb-11\",\"type\":\"permission_request\",\"review_only\":\"true\"}";
   assert(!serialProtocolParse(invalidReviewPermission,std::strlen(invalidReviewPermission),message));
   const char* duplicateReviewPermission="{\"v\":1,\"id\":\"usb-12\",\"type\":\"permission_request\",\"review_only\":true,\"review_only\":false}";

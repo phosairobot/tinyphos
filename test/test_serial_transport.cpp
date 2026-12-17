@@ -7,7 +7,7 @@
 #include <iostream>
 
 TestSerial Serial;
-struct Context { AgentStateMachine machine; AgentIdentity identity=AgentIdentity::TinyPhos; unsigned calls=0; unsigned permissionCalls=0; bool permissionActive=false; char request[25]{},session[25]{},category[24]{}; };
+struct Context { AgentStateMachine machine; AgentIdentity identity=AgentIdentity::TinyPhos; unsigned calls=0; unsigned permissionCalls=0; unsigned noticeCalls=0; bool permissionActive=false; bool noticeActive=false; char request[25]{},session[25]{},category[24]{}; };
 bool handleState(AgentState state,AgentIdentity identity,void* context) {
   Context* value=static_cast<Context*>(context);
   value->machine.setState(state);
@@ -20,8 +20,19 @@ bool handlePermission(const SerialProtocolMessage& message,void* context) {
   if (!strcmp(message.type,"permission_cancel")) {
     if (value->permissionActive && !strcmp(value->request,message.requestId) && !strcmp(value->session,message.sessionId))
       value->permissionActive=false;
+    if (value->noticeActive && !strcmp(value->request,message.requestId) && !strcmp(value->session,message.sessionId))
+      value->noticeActive=false;
     return true; // Mismatched cancels are ignored safely.
   }
+  if (!strcmp(message.type,"permission_notice")) {
+    if (value->permissionActive) return true; // Approval UI has display priority.
+    value->noticeActive=true; ++value->noticeCalls;
+    strncpy(value->request,message.requestId,sizeof(value->request)-1);
+    strncpy(value->session,message.sessionId,sizeof(value->session)-1);
+    if (message.hasCategory) strncpy(value->category,message.category,sizeof(value->category)-1);
+    return true;
+  }
+  if (value->noticeActive) value->noticeActive=false; // Interactive approval preempts an informational notice.
   if (value->permissionActive) return false;
   value->permissionActive=true; ++value->permissionCalls;
   strncpy(value->request,message.requestId,sizeof(value->request)-1);
@@ -40,7 +51,7 @@ int main() {
   Serial.feed("{\"v\":1,\"id\":\"h1\",\"type\":\"hello\"}\n");
   transport.update(1);
   const std::string expectedHelloAck=std::string("{\"v\":1,\"id\":\"h1\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"")+
-    AppConfig::FirmwareVersion+"\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\",\"permission_categories\"]}\n";
+    AppConfig::FirmwareVersion+"\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\",\"permission_categories\",\"permission_notice\"]}\n";
   assert(Serial.output==expectedHelloAck); // Full production parse -> queueAck -> TX queue -> USB flush path.
   Serial.clearOutput();
 
@@ -103,9 +114,16 @@ int main() {
   transport.update(22); transport.update(23);
   assert(!context.permissionActive && Serial.output.find("\"permission_cancel\":true")!=std::string::npos);
   Serial.clearOutput();
+  const char* notice="{\"v\":1,\"id\":\"n1\",\"type\":\"permission_notice\",\"request_id\":\"notice1\",\"session_id\":\"sess1\",\"agent\":\"CLAUDE_CODE\",\"operation\":\"Review required\",\"project\":\"sample\",\"review_only\":true,\"category\":\"running_tests\",\"expires_in_s\":15}\n";
+  Serial.feed(notice); for (uint32_t now=24;now<28;now++) transport.update(now);
+  assert(context.noticeActive && context.noticeCalls==1 && context.permissionCalls==1);
+  assert(Serial.output.find("\"permission_notice\":true")!=std::string::npos);
+  assert(Serial.output.find("permission_response")==std::string::npos);
+  Serial.clearOutput();
   Serial.feed("{\"v\":1,\"id\":\"old1\",\"type\":\"permission_request\",\"request_id\":\"req2\",\"session_id\":\"sess1\",\"agent\":\"CODEX\",\"description\":\"Legacy permission\",\"expires_in_s\":45}\n");
-  for (uint32_t now=24;now<28;now++) transport.update(now);
+  for (uint32_t now=28;now<32;now++) transport.update(now);
   assert(context.permissionActive && context.permissionCalls==2);
+  assert(!context.noticeActive); // Interactive approvals preempt informational notices.
   assert(context.category[0]=='\0'); // Older hosts omit categories and keep the generic review surface.
   assert(Serial.output.find("\"permission_request\":true")!=std::string::npos);
   Serial.clearOutput();

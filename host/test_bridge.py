@@ -26,6 +26,7 @@ class FakeSerial:
         self.scope_display = scope_display
         self.review_only = False
         self.categories = False
+        self.permission_notice = False
         self.firmware = firmware or ("0.9.0-agent-display" if agent_capable else "0.5.0-lifecycle")
         self.rx = queue.Queue()
         self.writes = []
@@ -47,10 +48,14 @@ class FakeSerial:
                     reply["capabilities"].append("permission_review_only")
                 if self.categories:
                     reply["capabilities"].append("permission_categories")
+                if self.permission_notice:
+                    reply["capabilities"].append("permission_notice")
             if request["type"] == "permission_request":
                 reply["permission_request"] = True
             if request["type"] == "permission_cancel":
                 reply["permission_cancel"] = True
+            if request["type"] == "permission_notice":
+                reply["permission_notice"] = True
             if request["type"] == "set_state":
                 reply["state"] = "IDLE" if self.wrong_state else request.get("state")
                 if self.agent_capable:
@@ -99,6 +104,7 @@ class BridgeTests(unittest.TestCase):
                                  firmware=getattr(self, "fake_firmware", None))
         self.device.review_only = getattr(self, "review_only_capable", False)
         self.device.categories = getattr(self, "categories_capable", False)
+        self.device.permission_notice = getattr(self, "permission_notice_capable", False)
         return self.device
 
     def tearDown(self):
@@ -287,6 +293,59 @@ class BridgeTests(unittest.TestCase):
         wire = next(json.loads(row) for row in self.device.writes
                     if json.loads(row).get("type") == "permission_request")
         self.assertEqual(wire["category"], "running_tests")
+
+    def test_permission_notice_is_acknowledged_without_approval_response(self):
+        self.agent_capable = self.scope_display_capable = True
+        self.review_only_capable = self.categories_capable = self.permission_notice_capable = True
+        self.connect()
+        request = {"request_id": "p-notice123456789", "session_id": "cc-01234567890123456789",
+                   "agent": "CODEX", "operation": "Review required", "project": "sample",
+                   "review_only": True, "presentation_category": "running_tests", "expires_in_s": 15}
+        result = self.bridge.send_permission_notice(request)
+        wire = json.loads(self.device.writes[-1])
+        self.assertEqual(wire["type"], "permission_notice")
+        self.assertEqual(wire["category"], "running_tests")
+        self.assertEqual(wire["agent"], "CODEX")
+        self.assertEqual(result["result"], "NOTICE_ACKNOWLEDGED")
+        self.assertEqual(self.bridge.last_command_result, "CONFIRMED permission_notice")
+
+    def test_interactive_permission_request_precedes_queued_notice(self):
+        self.agent_capable = self.scope_display_capable = True
+        self.review_only_capable = self.categories_capable = self.permission_notice_capable = True
+        self.connect()
+        with self.bridge._usb_condition:
+            generation, event, _, _ = self.bridge._reserve_usb_slot_locked(
+                "set_state", "IDLE", 2, priority=10)
+        notice = {"request_id": "p-notice123456789", "session_id": "cc-01234567890123456789",
+                  "agent": "CODEX", "operation": "Review required", "project": "sample",
+                  "review_only": True, "presentation_category": "running_tests", "expires_in_s": 15}
+        approval = {"request_id": "p-approval1234567", "session_id": "cc-01234567890123456789",
+                    "agent": "CODEX", "operation": "mkdir -p tests", "project": "sample", "expires_in_s": 15}
+        errors = []
+        notice_thread = threading.Thread(target=lambda: self._capture(
+            errors, self.bridge.send_permission_notice, notice))
+        notice_thread.start()
+        self.assertTrue(self.wait_for(lambda: len(self.bridge._usb_waiters) == 1))
+        approval_thread = threading.Thread(target=lambda: self._capture(
+            errors, self.bridge.send_permission_request, approval))
+        approval_thread.start()
+        self.assertTrue(self.wait_for(lambda: len(self.bridge._usb_waiters) == 2))
+        with self.bridge._usb_condition:
+            self.assertEqual(self.bridge._usb_waiters[0][2], "permission_request")
+            self.bridge._release_usb_slot(generation, event)
+        approval_thread.join(2)
+        notice_thread.join(2)
+        self.assertFalse(errors, errors)
+        commands = [json.loads(row)["type"] for row in self.device.writes
+                    if json.loads(row)["type"] in ("permission_request", "permission_notice")]
+        self.assertEqual(commands, ["permission_request", "permission_notice"])
+
+    @staticmethod
+    def _capture(errors, function, request):
+        try:
+            function(request)
+        except Exception as exc:
+            errors.append(exc)
 
     def test_old_firmware_receives_generic_review_without_category(self):
         self.agent_capable = True

@@ -144,18 +144,20 @@ void SerialTransport::processLine(uint32_t now) {
     queueStateAck(message.id,canonical,wireAgent);
     return;
   }
-  if (!strcmp(message.type,"permission_request")) {
+  if (!strcmp(message.type,"permission_request") || !strcmp(message.type,"permission_notice")) {
+    const bool notice=!strcmp(message.type,"permission_notice");
     if (!message.hasRequestId || !message.hasSessionId || !message.hasAgent ||
         !serialProtocolSafeId(message.requestId) || !serialProtocolSafeId(message.sessionId) ||
         (strcmp(message.agent,"CODEX") && strcmp(message.agent,"CLAUDE_CODE")) ||
-        message.hasChoice ||
+        message.hasChoice || (notice && (!message.hasOperation || !message.hasProject ||
+          !message.hasReviewOnly || !message.reviewOnly || !message.hasCategory)) ||
         !message.hasExpires || !permissionHandler_ || !permissionHandler_(message,permissionHandlerContext_)) {
-      remember(message.id,nullptr,"INVALID_PERMISSION_REQUEST");
-      queueError(message.id,"INVALID_PERMISSION_REQUEST");
+      remember(message.id,nullptr,notice?"INVALID_PERMISSION_NOTICE":"INVALID_PERMISSION_REQUEST");
+      queueError(message.id,notice?"INVALID_PERMISSION_NOTICE":"INVALID_PERMISSION_REQUEST");
       return;
     }
     remember(message.id);
-    queuePermissionAck(message.id);
+    queuePermissionAck(message.id,false,false,notice);
     return;
   }
   if (!strcmp(message.type,"permission_cancel")) {
@@ -195,15 +197,16 @@ void SerialTransport::remember(const char* id,const char* state,const char* erro
 void SerialTransport::queueAck(const char* id,bool duplicate,bool hello) {
   char out[TxMessageCapacity];
   if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"duplicate\":true}",id);
-  else if (hello) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\",\"permission_categories\"]}",id,AppConfig::FirmwareVersion);
+  else if (hello) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\",\"permission_categories\",\"permission_notice\"]}",id,AppConfig::FirmwareVersion);
   else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\"}",id,AppConfig::FirmwareVersion);
   queueText(out);
 }
 
-void SerialTransport::queuePermissionAck(const char* id,bool duplicate,bool cancel) {
+void SerialTransport::queuePermissionAck(const char* id,bool duplicate,bool cancel,bool notice) {
   char out[TxMessageCapacity];
   if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"duplicate\":true}",id);
   else if (cancel) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"permission_cancel\":true}",id);
+  else if (notice) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"permission_notice\":true}",id);
   else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"permission_request\":true}",id);
   queueText(out);
 }

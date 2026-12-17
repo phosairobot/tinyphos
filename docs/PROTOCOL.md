@@ -21,12 +21,14 @@ Host sends:
 Wio replies:
 
 ```json
-{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.9.4-informative-permissions","capabilities":["agent_identity","permission_ui","permission_scope_display","permission_review_only","permission_categories"]}
+{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.9.5-nonblocking-review-notices","capabilities":["agent_identity","permission_ui","permission_scope_display","permission_review_only","permission_categories","permission_notice"]}
 ```
 
 Older firmware omits `capabilities`; hosts continue to use state-only commands. New hosts accept those legacy handshakes and report that display identity is unavailable while state control remains supported.
 
 `permission_ui` advertises the M4.2 permission screen. `permission_scope_display` guarantees that host-supplied `operation` and `project` strings are shown without truncation. `permission_review_only` guarantees that unsupported operations show only the **Review on Computer** action. `permission_categories` advertises support for the optional, fixed `category` ID on a review-only request. Firmware maps known IDs to built-in labels and never renders arbitrary category text. Older firmware gets the generic review screen; older hosts may omit the category and remain compatible. Hosts gate each extension on the exact capabilities received in the current hello ACK.
+
+`permission_notice` advertises the nonblocking informational notice screen. A `permission_notice` is distinct from an approval `permission_request`: it has no Allow or Deny action, and local dismissal sends no authorization response. The host clears a notice using the existing correlated `permission_cancel` message when lifecycle resolution or its bounded display timeout occurs. Hosts must not send this message unless the current hello ACK advertises the capability.
 
 The host sends one `hello` per Connect action and waits for the matching ACK; the dashboard's Hello button starts one manual retry. Firmware retains heartbeat and status support for protocol compatibility, but this host does not send those commands. A partial hello or absent host never blocks the application loop. The NORMAL screen shows only the selected agent and the lifecycle icon alongside the eyes.
 

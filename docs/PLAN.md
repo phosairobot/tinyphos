@@ -70,6 +70,14 @@ Presentation categories are informational summaries only and never alter which r
 Codex hook support has been checked against the installed CLI 0.177.4, where `hooks` is stable. Project hook trust must still be reviewed by the user in Codex; tinyPhos never bypasses that trust step.
 Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware remains `0.9.4-informative-permissions` and is unchanged.
 
+### M4.4a — Nonblocking review notifications (implemented; owner validation pending)
+
+- [x] Separate review-only informational notices from the one pending joystick approval slot for Claude Code and Codex.
+- [x] Return no authorization decision immediately from review-only native hooks; queue bounded Wio notices asynchronously.
+- [x] Clear notices on correlated lifecycle resolution, cancellation/disconnect, or bounded display timeout; local joystick dismissal sends no decision.
+- [x] Give interactive approvals priority and gate notice delivery on the firmware `permission_notice` capability.
+- [ ] Owner validation: upload firmware `0.9.5-nonblocking-review-notices` and test real Claude Code and Codex prompts with physical Wio hardware.
+
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 
 - [x] Support MANUAL, CLAUDE CODE, CODEX and AUTO modes through one host bridge and one USB connection.

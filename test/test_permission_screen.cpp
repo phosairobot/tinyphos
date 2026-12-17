@@ -44,6 +44,11 @@ int main() {
   TFT_eSPI review;
   PermissionScreen::draw(review,AgentIdentity::ClaudeCode,"sample","Review required",0,true,"Running tests");
   assert(review.strings==6); // Agent, project, permission notice, category heading/value, and review action.
+  TFT_eSPI notification;
+  PermissionScreen::draw(notification,AgentIdentity::Codex,"sample","Review required",0,true,
+                          "Running tests",true);
+  assert(notification.strings==7);
+  assert(std::strcmp(notification.drawnText[6],"Press center to dismiss")==0);
   assert(std::strcmp(review.drawnText[0],"CLAUDE CODE")==0);
   assert(std::strcmp(review.drawnText[1],"Project: sample")==0);
   assert(std::strcmp(review.drawnText[2],"Permission required")==0);

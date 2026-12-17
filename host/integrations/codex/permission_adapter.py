@@ -58,6 +58,9 @@ def normalize_request(payload, project_root):
         "project": classified["project"], "operation": operation,
         "description": operation, "review_only": classified["review_only"],
         "expires_in_s": 40, "project_root": str(project),
+        "tool_name": payload.get("tool_name") if isinstance(payload.get("tool_name"), str)
+        and len(payload["tool_name"]) <= 64
+        and all(char.isalnum() or char in "_.:-" for char in payload["tool_name"]) else None,
     }
 
 
@@ -103,12 +106,12 @@ def _loopback_base():
     return "http://" + parsed.netloc
 
 
-def _post(path, value, base=None, timeout=45.0):
+def _post(path, value, base=None, timeout=45.0, token_timeout=1.0):
     base = base or _loopback_base()
     if not base or not value:
         return None
     try:
-        with urllib.request.urlopen(base + "/api/v1/session", timeout=1.0) as response:
+        with urllib.request.urlopen(base + "/api/v1/session", timeout=token_timeout) as response:
             token_payload = json.loads(response.read(4096).decode("utf-8"))
         token = token_payload.get("token") if isinstance(token_payload, dict) else None
         if not isinstance(token, str) or not token:
@@ -123,6 +126,9 @@ def _post(path, value, base=None, timeout=45.0):
 
 
 def request_decision(request, base=None):
+    if isinstance(request, dict) and request.get("review_only") is True:
+        _post("/api/v1/codex-permission", request, base, timeout=0.75, token_timeout=0.25)
+        return ""
     return decision_output(_post("/api/v1/codex-permission", request, base))
 
 

@@ -64,10 +64,12 @@ class CodexPermissionIntegrationTests(unittest.TestCase):
             reader = threading.Thread(target=device._serial_reader,
                 args=(usb, device.generation, device._reader_stop), daemon=True)
             reader.start()
+            notices = []
             manager = PermissionApprovalManager(device.send_permission_request,
                 device.send_permission_cancel, device.is_connected,
                 lambda: device.permission_ui_supported, pref, timeout_seconds=2,
-                scope_display_supported=lambda: device.permission_scope_display_supported)
+                scope_display_supported=lambda: device.permission_scope_display_supported,
+                notification_supported=lambda: True, enqueue_notice=lambda item: notices.append(item) or True)
             device.permission_event_handler = manager.handle_device_message
             fixture = {"hook_event_name": "PermissionRequest", "session_id": "codex-live-fixture",
                        "turn_id": "turn-fixture", "cwd": str(project), "tool_name": "Bash",
@@ -101,6 +103,27 @@ class CodexPermissionIntegrationTests(unittest.TestCase):
                     self.assertFalse(hook.is_alive())
                     self.assertEqual(json.loads(hook_result[0])["hookSpecificOutput"]["decision"]["behavior"], "allow")
                     self.assertNotIn("do not forward", json.dumps(dispatched))
+
+                    review_fixture = {**fixture, "tool_name": "Write",
+                                      "tool_input": {"file_path": str(project / "app.py"),
+                                                     "content": "private source must not be sent"}}
+                    review = permission_adapter.normalize_request(review_fixture, project)
+                    self.assertTrue(review["review_only"])
+                    review_output = []
+                    review_hook = threading.Thread(target=lambda: review_output.append(
+                        permission_adapter.request_decision(review, base=base)), daemon=True)
+                    started = time.monotonic()
+                    review_hook.start()
+                    review_hook.join(.5)
+                    self.assertFalse(review_hook.is_alive(), "review-only Codex hook waited for input")
+                    self.assertLess(time.monotonic() - started, .5)
+                    self.assertEqual(review_output, [""])
+                    self.assertEqual(len(notices), 1)
+                    self.assertFalse(manager.status("codex")["pending"])
+                    self.assertFalse(any(json.loads(w).get("type") == "permission_request"
+                                         and json.loads(w).get("request_id") == review["request_id"]
+                                         for w in usb.writes))
+                    self.assertNotIn("private source", json.dumps(notices[0]))
                 finally:
                     server.shutdown()
                     server.server_close()

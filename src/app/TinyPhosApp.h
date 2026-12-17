@@ -12,7 +12,7 @@
 #include "../audio/BuzzerController.h"
 
 enum class DiagnosticMode : uint8_t { Normal, I2cScan, RawImu, SyntheticGaze, MotionDebug, UsbDebug };
-enum class DisplayMode : uint8_t { Normal, Permission };
+enum class DisplayMode : uint8_t { Normal, Permission, Notice };
 enum class ImuDiagnosticCode : uint8_t { I2cNoDevice, I2cReadFailed, WhoMismatch, InitFailed, NotInitialized, NoSamples, Ok };
 
 struct I2CProbeResult {
@@ -64,6 +64,7 @@ class TinyPhosApp {
   AgentIdentity permissionAgent_=AgentIdentity::TinyPhos;
   uint8_t permissionSelected_=2;
   bool permissionReviewOnly_=false;
+  bool permissionNotice_=false;
   uint32_t permissionExpiresAt_=0;
   bool pendingAudioTransition_=false;
   SoundPattern pendingSoundPattern_=SoundPattern::NONE;
@@ -84,6 +85,8 @@ class TinyPhosApp {
   bool onPermissionMessage(const SerialProtocolMessage& message);
   bool applyAgentState(AgentState state,AgentIdentity agent);
   void closePermission(bool sendCancel);
+  void closeNotice();
   void drawPermissionScreen();
   bool permissionActive() const { return displayMode_==DisplayMode::Permission; }
+  bool noticeActive() const { return displayMode_==DisplayMode::Notice; }
 };

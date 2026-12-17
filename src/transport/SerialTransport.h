@@ -58,7 +58,7 @@ class SerialTransport {
   void queueError(const char* id,const char* code);
   void queueAck(const char* id,bool duplicate=false,bool hello=false);
   void queueStateAck(const char* id,const char* state,const char* agent,bool duplicate=false);
-  void queuePermissionAck(const char* id,bool duplicate=false,bool cancel=false);
+  void queuePermissionAck(const char* id,bool duplicate=false,bool cancel=false,bool notice=false);
   void queueStatus(const char* id);
   void queueText(const char* text);
   int8_t findRecent(const char* id) const;

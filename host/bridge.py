@@ -19,6 +19,7 @@ from integrations.claude_code.event_mapper import normalize_claude_event
 from integrations.codex.event_mapper import normalize_codex_event
 from permission_approval import PermissionApprovalManager
 from permission_demo import PermissionDemo
+from permission_notifications import PermissionNotificationQueue
 from serial_ports import choose_port, enumerate_ports
 
 try:
@@ -34,7 +35,7 @@ DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
 MAX_USB_WAITERS = 8
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.13.0-codex-interactive-approval"
+HOST_VERSION = "0.14.0-nonblocking-review-notices"
 PERMISSION_CATEGORIES = {
     "file_reading", "file_creation", "file_modification", "directory_creation",
     "running_tests", "building_projects", "installing_dependencies", "git_commit",
@@ -66,6 +67,7 @@ class DeviceBridge:
         self.permission_ui_supported = False
         self.permission_scope_display_supported = False
         self.permission_review_only_supported = False
+        self.permission_notice_supported = False
         self.permission_categories_supported = False
         self.hello_command_json = None
         self.hello_ack_json = None
@@ -110,6 +112,7 @@ class DeviceBridge:
                 "permission_ui_supported": self.permission_ui_supported,
                 "permission_scope_display_supported": self.permission_scope_display_supported,
                 "permission_review_only_supported": self.permission_review_only_supported,
+                "permission_notice_supported": self.permission_notice_supported,
                 "permission_categories_supported": self.permission_categories_supported,
                 "last_permission_command_json": getattr(self, "last_permission_command_json", None),
                 "host_bridge_path": str(Path(__file__).resolve()),
@@ -191,6 +194,7 @@ class DeviceBridge:
             self.permission_ui_supported = False
             self.permission_scope_display_supported = False
             self.permission_review_only_supported = False
+            self.permission_notice_supported = False
             self.permission_categories_supported = False
             self.hello_command_json = None
             self.hello_ack_json = None
@@ -364,6 +368,47 @@ class DeviceBridge:
         finally:
             self._release_usb_slot(generation, event)
 
+    def send_permission_notice(self, request):
+        """Deliver a review-only display notice; never waits for a joystick choice."""
+        if not isinstance(request, dict) or request.get("review_only") is not True:
+            raise ValueError("permission notice must be informational")
+        expiry = request.get("expires_in_s", 15)
+        if type(expiry) is not int or not 1 <= expiry <= 30:
+            raise ValueError("permission notice expiry must be from 1 to 30")
+        with self.lock:
+            if not self.permission_notice_supported:
+                raise RuntimeError("Connected firmware does not advertise permission_notice")
+            if not self.permission_scope_display_supported or not self.permission_categories_supported:
+                raise RuntimeError("Connected firmware does not advertise review notice display")
+            if not self.ser or not self.ser.is_open or self.state != "CONNECTED":
+                raise RuntimeError("Wio is not connected")
+            connection_generation = self.generation
+        with self._usb_condition:
+            generation, event, cancel, remaining = self._reserve_usb_slot_locked(
+                "permission_notice", None, min(5.0, self.timeout_seconds), priority=5,
+                expected_generation=connection_generation)
+            timeout = min(self.timeout_seconds, remaining)
+            expires_in_s = max(1, min(expiry, int(remaining + .999)))
+        payload = {"request_id": request["request_id"], "session_id": request["session_id"],
+                   "agent": request["agent"], "operation": "Review required",
+                   "project": request["project"], "review_only": True,
+                   "category": request["presentation_category"],
+                   "expires_in_s": expires_in_s}
+        try:
+            self._start_worker(generation, event, cancel, "permission_notice", None, timeout,
+                               stabilize=False, payload=payload)
+            if not event.wait(timeout + .25):
+                cancel.set()
+                raise TimeoutError("Permission notice ACK timed out")
+            with self.lock:
+                if generation != self.generation:
+                    raise RequestCancelled("Permission notice cancelled by disconnect")
+                if self.last_command_result != "CONFIRMED permission_notice":
+                    raise RuntimeError(self.last_command_result)
+            return {"ok": True, "request_id": request["request_id"], "result": "NOTICE_ACKNOWLEDGED"}
+        finally:
+            self._release_usb_slot(generation, event)
+
     def _prepare_request_locked(self, kind, requested_state):
         self.request_pending = True
         self.pending_state = requested_state
@@ -375,11 +420,13 @@ class DeviceBridge:
             self.last_command_result = "PENDING permission_request"
         elif kind == "permission_cancel":
             self.last_command_result = "PENDING permission_cancel"
+        elif kind == "permission_notice":
+            self.last_command_result = "PENDING permission_notice"
         return self.active_event, self.active_cancel
 
     def _reserve_usb_slot_locked(self, kind, requested_state, timeout, priority,
                                  expected_generation=None):
-        """Reserve the sole command/ACK slot; permission traffic outranks states."""
+        """Reserve the sole command/ACK slot; approval requests outrank notices and states."""
         if not self.ser or not self.ser.is_open or self.state != "CONNECTED":
             raise RuntimeError("Wio is not connected")
         generation = self.generation
@@ -495,7 +542,7 @@ class DeviceBridge:
                     self.identity_legacy_reason = "Hello sent; waiting for matching ACK"
                 elif kind == "set_state":
                     self.last_set_state_command_json = raw_command_json
-                elif kind in ("permission_request", "permission_cancel"):
+                elif kind in ("permission_request", "permission_cancel", "permission_notice"):
                     self.last_permission_command_json = raw_command_json
             self.log("HELLO TX" if kind == "hello" else "STATE TX" if kind == "set_state" else "PERMISSION TX",
                      msg_id if kind == "hello" else f"id={msg_id} kind={kind}")
@@ -513,6 +560,8 @@ class DeviceBridge:
                     elif kind == "set_state":
                         self.last_command_result = (
                             f"TIMEOUT set_state {requested_state} after {int(timeout + .999)}s")
+                    elif kind == "permission_notice":
+                        self.last_command_result = "TIMEOUT permission_notice"
                     else:
                         self.last_command_result = "TIMEOUT permission_request"
                     if kind == "hello":
@@ -529,6 +578,8 @@ class DeviceBridge:
                         self.state = "ERROR"
                         self.identity_legacy_reason = f"Handshake failed: {exc}"
                     elif kind == "set_state":
+                        self.last_command_result = f"ERROR {exc}"
+                    elif kind == "permission_notice":
                         self.last_command_result = f"ERROR {exc}"
                     else:
                         self.last_command_result = f"ERROR {exc}"
@@ -601,6 +652,8 @@ class DeviceBridge:
                 error = "Permission request ACK is invalid"
             elif kind == "permission_cancel" and response.get("permission_cancel") is not True:
                 error = "Permission cancel ACK is invalid"
+            elif kind == "permission_notice" and response.get("permission_notice") is not True:
+                error = "Permission notice ACK is invalid"
             else: error = None
             event = pending["event"]
             if error:
@@ -621,6 +674,7 @@ class DeviceBridge:
                 self.permission_ui_supported = "permission_ui" in capability_list
                 self.permission_scope_display_supported = "permission_scope_display" in capability_list
                 self.permission_review_only_supported = "permission_review_only" in capability_list
+                self.permission_notice_supported = "permission_notice" in capability_list
                 self.permission_categories_supported = "permission_categories" in capability_list
                 self.hello_ack_json = raw_json
                 self.hello_capabilities_received = response.get("capabilities")
@@ -628,6 +682,7 @@ class DeviceBridge:
                                                        if value in ("agent_identity", "permission_ui",
                                                                     "permission_scope_display",
                                                                     "permission_review_only",
+                                                                    "permission_notice",
                                                                     "permission_categories")]
                 if self.agent_identity_supported:
                     self.identity_legacy_reason = "Capability 'agent_identity' recognized in hello ACK"
@@ -684,6 +739,7 @@ class DeviceBridge:
             self.permission_ui_supported = False
             self.permission_scope_display_supported = False
             self.permission_review_only_supported = False
+            self.permission_notice_supported = False
             self.permission_categories_supported = False
             self.confirmed_agent = None
             self.ack_latency_ms = None
@@ -724,6 +780,12 @@ lifecycle = AgentLifecycleManager(
 )
 bridge.lifecycle = lifecycle
 permission_demo = PermissionDemo()
+permission_notifications = PermissionNotificationQueue(
+    send_notice=bridge.send_permission_notice,
+    send_cancel=bridge.send_permission_cancel,
+    is_connected=bridge.is_connected,
+    log=bridge.log,
+)
 permission_approval = PermissionApprovalManager(
     send_request=bridge.send_permission_request,
     send_cancel=bridge.send_permission_cancel,
@@ -733,6 +795,8 @@ permission_approval = PermissionApprovalManager(
     log=bridge.log,
     scope_display_supported=lambda: bridge.permission_scope_display_supported,
     review_only_supported=lambda: bridge.permission_review_only_supported,
+    notification_supported=lambda: bridge.permission_notice_supported,
+    enqueue_notice=permission_notifications.enqueue,
 )
 
 
@@ -750,6 +814,7 @@ class PermissionMessageRouter:
 
     def cancel_on_disconnect(self):
         permission_approval.cancel_on_disconnect()
+        permission_notifications.cancel_on_disconnect()
         permission_demo.cancel_on_disconnect()
 
 
@@ -819,6 +884,7 @@ class Handler(BaseHTTPRequestHandler):
             status = bridge.status()
             status["claude_interactive_approval"] = permission_approval.status()
             status["codex_interactive_approval"] = permission_approval.status("codex")
+            status["permission_notifications"] = permission_notifications.status()
             self._json(200, status)
         elif self.path == "/api/v1/claude-permission":
             self._json(200, permission_approval.status())
@@ -876,9 +942,8 @@ class Handler(BaseHTTPRequestHandler):
                 expected = {"source", "request_id", "session_id", "lifecycle_session_id",
                             "agent", "classification", "project", "operation", "description",
                             "expires_in_s", "project_root"}
-                if set(body) not in (expected, expected | {"review_only"},
-                                     expected | {"presentation_category"},
-                                     expected | {"review_only", "presentation_category"}):
+                optional = {"review_only", "presentation_category", "tool_name"}
+                if not expected.issubset(body) or set(body) - expected - optional:
                     self._json(200, {"decision": None, "outcome": "INVALID_REQUEST"})
                     return
                 if body.get("source") != source:
@@ -915,6 +980,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, {"cancelled": False})
                     return
                 cancelled = permission_approval.cancel_session(session)
+                permission_notifications.clear_session(source, session)
                 self._json(200, {"cancelled": bool(cancelled)})
                 return
             if self.path == "/api/v1/events":
@@ -923,6 +989,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (event.source == "claude-code" and
                         event.original_event in ("Interrupt", "SessionEnd")):
                     permission_approval.cancel_session(event.session_id)
+                permission_notifications.on_lifecycle_event(event)
                 lifecycle.ingest(event)
                 self.send_response(204)
                 self.send_header("Cache-Control", "no-store")
