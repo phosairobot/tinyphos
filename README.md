@@ -103,14 +103,18 @@ The optional adapters run on your computer and send allowlisted lifecycle metada
 
 ### Use the Control Center
 
-Run **Start**, connect the Wio from the dashboard, then choose a mode:
+Run **Start**, refresh devices if needed, select the Wio Terminal and press **Connect**. The dashboard shows the connection, firmware compatibility, agent readiness and current activity. Choose a mode:
 
 - **MANUAL** — Explore expressions and control the device from the dashboard.
 - **CLAUDE CODE** — Let tinyPhos respond to Claude Code activity.
 - **CODEX** — Let tinyPhos respond to Codex activity.
 - **AUTO** — Accept activity from both agents and coordinate simultaneous sessions.
 
-Use **Stop** when you are finished. The host does not install a background service or start automatically at login.
+Manual expression controls appear only in MANUAL mode. The **Interactive approval** section has separate Claude Code and Codex switches; each stays off until enabled. Permission notices appear in the dashboard while active and ask you to review the request on your computer.
+
+Use the theme switch in the top right to choose light or dark appearance. If connection or firmware checks fail, the dashboard displays the reported issue below the controls. Use **Stop** when you are finished. The host does not install a background service or start automatically at login.
+
+![tinyPhos Control Center dashboard preview](docs/previews/control-center-m4.5.svg)
 
 For motion, controls and mute, see [Physical controls](docs/HARDWARE_CONTROLS.md). For setup and troubleshooting, see [Claude Code setup](docs/CLAUDE_CODE_SETUP.md), [Codex setup](docs/CODEX_SETUP.md) and [USB setup](docs/USB_SETUP.md).
 

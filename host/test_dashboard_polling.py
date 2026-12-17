@@ -8,20 +8,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class DashboardPollingTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js is optional for host-only installations")
-    def test_permission_and_concurrency_regressions(self):
+    def test_dashboard_regressions(self):
         result = subprocess.run(
-            [shutil.which("node"), "--test", str(ROOT / "host" / "dashboard" / "test_polling.js")],
+            [shutil.which("node"), "--test", str(ROOT / "host" / "dashboard" / "test_dashboard.js")],
             cwd=ROOT, capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_backend_serves_dashboard_poller_and_m42_routes(self):
+    def test_backend_serves_status_and_keeps_permission_demo_internal(self):
         bridge = (ROOT / "host" / "bridge.py").read_text(encoding="utf-8")
         dashboard = (ROOT / "host" / "dashboard" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('self.path == "/dashboard/polling.js"', bridge)
         self.assertIn('self.path == "/api/v1/status"', bridge)
         self.assertIn('self.path == "/api/v1/permission-demo"', bridge)
-        self.assertIn('<script src="/dashboard/polling.js"></script>', dashboard)
+        self.assertNotIn('<script src="/dashboard/polling.js"></script>', dashboard)
+        for internal in ('testClaudeEvent', 'testCodexEvent', 'permissionCreate', 'usb_queue_depth', 'request_id', 'session_id'):
+            self.assertNotIn(internal, dashboard)
+        self.assertIn("setInterval(refreshStatus,1500)", dashboard)
+        self.assertNotIn("setInterval(pollPermission", dashboard)
 
     def test_dashboard_has_persistent_accessible_theme_switch(self):
         dashboard = (ROOT / "host" / "dashboard" / "index.html").read_text(encoding="utf-8")
@@ -38,7 +41,7 @@ class DashboardPollingTests(unittest.TestCase):
         self.assertIn('"/api/v1/codex-interactive-approval"', bridge)
         self.assertIn('"/api/v1/codex-permission"', bridge)
         self.assertIn('id="codexApprovalToggle"', dashboard)
-        self.assertIn("renderCodexApproval(status.codex_interactive_approval||{})", dashboard)
+        self.assertIn("renderApproval('codex',status.codex_interactive_approval||{},'Codex')", dashboard)
 
 
 if __name__ == "__main__":

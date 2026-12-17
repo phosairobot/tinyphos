@@ -862,16 +862,6 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path == "/dashboard/polling.js":
-            body = (ROOT / "dashboard" / "polling.js").read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/javascript; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
-            return
         if not self._guard(): return
         if self.path == "/health":
             self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid(),

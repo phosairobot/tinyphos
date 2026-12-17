@@ -767,7 +767,7 @@ class BridgeTests(unittest.TestCase):
             handler.do_GET()
             return handler.response_code, handler.wfile.getvalue()
 
-        for path in ("/dashboard/polling.js", "/api/v1/status", "/api/v1/permission-demo"):
+        for path in ("/api/v1/status", "/api/v1/permission-demo"):
             with self.subTest(path=path):
                 code, body = invoke(path)
                 self.assertEqual(code, 200)
