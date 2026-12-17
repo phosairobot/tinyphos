@@ -202,7 +202,7 @@ def install_global():
     if not confirm("Continue with global hook installation?"):
         print("Canceled; no settings changed.")
         return 0
-    return run_control("install-claude-global")
+    return run_control("install-claude-global", "--yes")
 
 
 def uninstall_global():
@@ -211,7 +211,7 @@ def uninstall_global():
     if not confirm("Remove only tinyPhos hooks from global Claude Code settings?"):
         print("Canceled; no settings changed.")
         return 0
-    return run_control("uninstall-claude-global")
+    return run_control("uninstall-claude-global", "--yes")
 
 
 def health_available():
@@ -349,7 +349,8 @@ def codex_menu():
             prompt = ("Install optional Codex interactive approval? You must review and trust the hook in Codex /hooks."
                       if "permission" in action else "Continue with this Codex project configuration?")
             if not confirm(prompt): return 0
-        return run_control(action, project)
+        return (run_control(action, project) if action.startswith("verify")
+                else run_control(action, project, "--yes"))
     if action.endswith("global") and action.startswith(("install", "uninstall")):
         verb = "Install" if action.startswith("install") else "Remove"
         if not confirm(f"{verb} the Codex hook globally for this user?"): return 0

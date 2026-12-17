@@ -2,7 +2,7 @@
 
 tinyPhos uses Codex's native command hooks. It does not start Codex for you or inspect conversation logs. The locally verified Codex CLI is `0.177.4`, and `codex features list` reports `hooks` as stable and enabled. This is the minimum version verified for this integration; older versions are not claimed as supported. Hardware testing confirmed that the Wio displays agent identities and state icons. Codex IDE-extension and Desktop runtime delivery have not been tested separately.
 
-Host version: `0.10.1-handshake-diagnostics`. Agent names and icons require firmware `0.9.0-agent-display`; older firmware retains state control without the identity extension.
+Host version: `0.15.0-web-agent-configuration`. Agent names and icons require firmware `0.9.0-agent-display`; older firmware retains state control without the identity extension.
 
 ## Supported surfaces
 
@@ -14,12 +14,15 @@ Each hook command receives one JSON object on stdin. The documented common field
 
 ## Install and trust
 
-1. Start Setup and choose **3 — Configure Codex**.
-2. Select project or global installation. Project installation uses the existing folder selector. Global installation asks for confirmation.
-3. Start the tinyPhos Control Center and choose **CODEX** for Codex events only, or **AUTO** to coordinate Codex and Claude Code sessions together. Choose **MANUAL** to disable agent events.
-4. In Codex CLI, open `/hooks` and review/trust the tinyPhos hook definition. In the Desktop app, use its hook review controls if supported by that version.
+1. Start the tinyPhos Control Center and open **Agent configuration**.
+2. Choose a project folder with the host folder picker or enter its absolute path. Select **Install / repair lifecycle**, then verify the project status. Optional project approval hooks are a separate action and remain disabled until enabled independently.
+3. Use **Install / repair global** only when user-wide scope is desired; confirm the change. Global installation applies in all projects using this account.
+4. In Codex CLI, open `/hooks` and review/trust the tinyPhos hook definition. In the Desktop app, use its hook review controls if supported by that version. tinyPhos never grants trust or changes sandbox/approval policies.
+5. Choose **CODEX** for Codex events only, or **AUTO** to coordinate Codex and Claude Code sessions together. Choose **MANUAL** to disable agent events.
 
-For project installation, Setup prints the selected folder. The installer then prints the absolute configuration path, number of tinyPhos hook entries, and whether it successfully reread and verified the written file. A failed write or failed verification returns a nonzero result and reports `Installation verified: NO`.
+The standalone Setup menu and platform launchers remain alternatives and recovery tools. They call the same host installation service as the Control Center.
+
+The Control Center shows **Not Installed**, **Update Required**, or **Trust Review Required** based on local settings verification. A successful write confirms the settings file only; it does not claim that Codex trusts or runs the hook. The standalone Setup output also prints the absolute path and verification result.
 
 tinyPhos does not trust or enable hooks for you, does not alter approval or sandbox settings, and does not request a permission decision. The hook returns no output, so it cannot change the Codex approval decision. Codex hooks must be enabled in the Codex installation; current official documentation says hooks are enabled by default and can be disabled with `[features].hooks = false`.
 

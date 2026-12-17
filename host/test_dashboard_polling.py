@@ -25,6 +25,11 @@ class DashboardPollingTests(unittest.TestCase):
             self.assertNotIn(internal, dashboard)
         self.assertIn("setInterval(refreshStatus,1500)", dashboard)
         self.assertNotIn("setInterval(pollPermission", dashboard)
+        self.assertIn('id="agentConfiguration"', dashboard)
+        self.assertIn("/api/v1/agent-configuration/project-picker", dashboard)
+        self.assertIn("window.confirm", dashboard)
+        self.assertIn("data-agent-action=", dashboard)
+        self.assertNotIn('type="file"', dashboard)
 
     def test_dashboard_has_persistent_accessible_theme_switch(self):
         dashboard = (ROOT / "host" / "dashboard" / "index.html").read_text(encoding="utf-8")

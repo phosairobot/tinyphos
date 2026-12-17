@@ -103,7 +103,7 @@ The optional adapters run on your computer and send allowlisted lifecycle metada
 
 ### Use the Control Center
 
-Run **Start**, refresh devices if needed, select the Wio Terminal and press **Connect**. The dashboard shows the connection, firmware compatibility, agent readiness and current activity. Choose a mode:
+Run **Start**, refresh devices if needed, select the Wio Terminal and press **Connect**. The dashboard shows the connection, firmware compatibility, agent readiness and current activity. Use **Agent configuration** to choose a project folder or enter its absolute path, install or repair lifecycle hooks, verify them, or remove only tinyPhos entries. Optional project approval hooks are installed separately; their approval switches remain off until enabled. Global lifecycle changes and removals require confirmation. Choose a mode:
 
 - **MANUAL** — Explore expressions and control the device from the dashboard.
 - **CLAUDE CODE** — Let tinyPhos respond to Claude Code activity.
@@ -114,7 +114,11 @@ Manual expression controls appear only in MANUAL mode. The **Interactive approva
 
 Use the theme switch in the top right to choose light or dark appearance. If connection or firmware checks fail, the dashboard displays the reported issue below the controls. Use **Stop** when you are finished. The host does not install a background service or start automatically at login.
 
-![tinyPhos Control Center dashboard preview](docs/previews/control-center-m4.5.svg)
+After hook installation, review and trust the hook in Claude Code or Codex using its native trust workflow. tinyPhos reports **Trust Review Required** until verification can confirm the local settings; it never grants trust or changes approval or sandbox policies. `python3 setup.py` and the platform launchers remain available as setup and recovery alternatives.
+
+![tinyPhos Control Center desktop preview](docs/previews/control-center-m4.5b-desktop.svg)
+
+![tinyPhos Control Center mobile preview](docs/previews/control-center-m4.5b-mobile.svg)
 
 For motion, controls and mute, see [Physical controls](docs/HARDWARE_CONTROLS.md). For setup and troubleshooting, see [Claude Code setup](docs/CLAUDE_CODE_SETUP.md), [Codex setup](docs/CODEX_SETUP.md) and [USB setup](docs/USB_SETUP.md).
 

@@ -33,3 +33,12 @@ test('theme remains accessible and persistent', () => {
   assert.match(dashboard, /:root\[data-theme="light"\]/);
   assert.match(dashboard, /localStorage\.setItem\('tinyPhosTheme'/);
 });
+
+test('agent configuration uses the authenticated host picker and explicit confirmations', () => {
+  assert.match(dashboard, /id="agentConfiguration"/);
+  assert.match(dashboard, /api\('\/api\/v1\/agent-configuration\/project-picker','POST',\{\}\)/);
+  assert.match(dashboard, /window\.confirm/);
+  assert.match(dashboard, /data-agent-action="claude_code:approval:project:install"/);
+  assert.match(dashboard, /data-agent-action="codex:approval:project:install"/);
+  assert.doesNotMatch(dashboard, /type="file"/);
+});

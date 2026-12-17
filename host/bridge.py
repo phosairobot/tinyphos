@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import subprocess
 import threading
 import time
 import uuid
@@ -21,6 +22,8 @@ from integrations.codex.event_mapper import normalize_codex_event
 from permission_approval import PermissionApprovalManager
 from permission_demo import PermissionDemo
 from permission_notifications import PermissionNotificationQueue
+from agent_configuration import (canonical_project_path, choose_project_directory,
+                                 configure_agent, configuration_status)
 from serial_ports import choose_port, enumerate_ports
 
 try:
@@ -862,6 +865,13 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/api/v1/agent-configuration":
+            if not self._guard(app=True): return
+            try:
+                self._json(200, configuration_status())
+            except (OSError, RuntimeError, ValueError) as exc:
+                self._json(500, {"error": f"Could not read agent configuration: {exc}"})
+            return
         if not self._guard(): return
         if self.path == "/health":
             self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid(),
@@ -895,6 +905,30 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict): raise ValueError("JSON object required")
+            if self.path == "/api/v1/agent-configuration/project-picker":
+                if body:
+                    raise ValueError("Project picker accepts no path or filesystem options")
+                selected = choose_project_directory()
+                self._json(200, {"selected": bool(selected), "project": selected})
+                return
+            if self.path == "/api/v1/agent-configuration":
+                allowed = {"provider", "feature", "scope", "operation", "project", "confirmed"}
+                if set(body) - allowed or not {"provider", "feature", "scope", "operation"}.issubset(body):
+                    raise ValueError("Agent configuration request has invalid fields")
+                confirmed = body.get("confirmed", False)
+                if not isinstance(confirmed, bool):
+                    raise ValueError("confirmed must be a boolean")
+                project = (str(canonical_project_path(body["project"]))
+                           if body.get("scope") == "project" and body.get("project") else None)
+                try:
+                    result = configure_agent(body["provider"], body["feature"], body["scope"],
+                                             body["operation"], project=project,
+                                             confirmed=confirmed)
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    self._json(409, {"error": f"Agent configuration failed: {exc}"})
+                    return
+                self._json(200, result)
+                return
             if self.path == "/api/v1/permission-demo":
                 action = body.get("action")
                 if action == "create" and set(body) in ({"action"}, {"action", "agent"}):
@@ -1030,6 +1064,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(202 if result.get("state") == "HANDSHAKING" else 200, result)
         except TimeoutError as exc:
             self._json(504, {"error": str(exc)})
+        except subprocess.SubprocessError as exc:
+            self._json(409, {"error": f"Agent configuration command failed: {exc}"})
         except OSError:
             self._json(500, {"error": "Could not save local mode preference"})
         except RequestCancelled as exc:
