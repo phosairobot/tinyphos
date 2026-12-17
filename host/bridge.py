@@ -31,17 +31,27 @@ HOST, PORT, BAUD = "127.0.0.1", 8765, 115200
 MAX_BODY = 4096
 DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
+MAX_USB_WAITERS = 8
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.12.2-review-notices"
+HOST_VERSION = "0.12.3-usb-queue"
 
 
 class RequestCancelled(Exception):
     pass
 
 
+class UsbBusyError(RuntimeError):
+    """A bounded USB command slot wait expired or the wait queue was full."""
+    outcome = "USB_BUSY"
+
+
 class DeviceBridge:
     def __init__(self):
         self.lock = threading.RLock()
+        self._usb_condition = threading.Condition(self.lock)
+        self._usb_waiters = []
+        self._usb_waiter_sequence = 0
+        self._active_command = None
         self.ser = None
         self.port = ""
         self.state = "DISCONNECTED"
@@ -106,6 +116,9 @@ class DeviceBridge:
                 "pending_state": self.pending_state,
                 "last_command_result": self.last_command_result,
                 "request_pending": self.request_pending,
+                "usb_active_command": self._active_command,
+                "usb_queue_depth": len(self._usb_waiters),
+                "usb_queue": [row[2] for row in sorted(self._usb_waiters)],
                 "host_version": HOST_VERSION,
                 "logs": list(self.logs),
             }
@@ -183,6 +196,7 @@ class DeviceBridge:
             self.last_confirmed_state = None
             self.last_command_result = "NONE"
             event, cancel = self._prepare_request_locked("hello", None)
+            self._active_command = "hello"
             timeout = self.timeout_seconds
             self._reader_stop = threading.Event()
             reader_stop = self._reader_stop
@@ -201,8 +215,8 @@ class DeviceBridge:
         with self.lock:
             if not self.ser or not self.ser.is_open:
                 raise RuntimeError("USB port is closed; press Connect first")
-            if self.request_pending:
-                raise RuntimeError("A USB request is already pending")
+            if self.request_pending or self._usb_waiters:
+                raise UsbBusyError("USB_BUSY: another command is active or queued")
             self.state = "HANDSHAKING"
             self.firmware = ""
             self.agent_identity_supported = False
@@ -220,6 +234,7 @@ class DeviceBridge:
             self.ack_latency_ms = None
             self.last_error = ""
             event, cancel = self._prepare_request_locked("hello", None)
+            self._active_command = "hello"
             generation, timeout = self.generation, self.timeout_seconds
         self._start_worker(generation, event, cancel, "hello", None, timeout, stabilize=False)
         return {"ok": True, "state": "HANDSHAKING", "port": self.port, "timeout_seconds": timeout}
@@ -231,51 +246,44 @@ class DeviceBridge:
             raise ValueError("agent must be tinyPhos, CLAUDE_CODE, CODEX, or AUTO")
         if timeout_seconds is not None:
             self.set_timeout(timeout_seconds)
-        with self.lock:
-            if not self.ser or not self.ser.is_open or self.state != "CONNECTED":
-                raise RuntimeError("Wio is not connected")
-            if self.request_pending:
-                raise RuntimeError("A USB request is already pending")
-            event, cancel = self._prepare_request_locked("set_state", state)
-            generation, timeout = self.generation, self.timeout_seconds
-        self._start_worker(generation, event, cancel, "set_state", state, timeout,
-                           stabilize=False, requested_agent=agent)
-        if not event.wait(timeout + 1.0):
-            cancelled_worker = None
-            expired = False
-            with self.lock:
-                # The worker normally owns timeout completion. This is a
-                # bounded fallback so a failed worker can never leave the UI
-                # pending forever. Keep a healthy USB connection open.
-                if (self.active_event is event and generation == self.generation
-                        and self.ser is not None):
-                    cancelled_worker = self.active_cancel
-                    self.last_command_result = f"TIMEOUT set_state {state} after {timeout}s"
-                    self.request_pending = False
-                    self.pending_state = None
-                    self.active_event = None
-                    self.active_cancel = None
-                    expired = True
-            if cancelled_worker:
-                cancelled_worker.set()
-            if expired:
+        with self._usb_condition:
+            generation, event, cancel, timeout = self._reserve_usb_slot_locked(
+                "set_state", state, self.timeout_seconds, priority=10)
+        try:
+            self._start_worker(generation, event, cancel, "set_state", state, timeout,
+                               stabilize=False, requested_agent=agent)
+            if not event.wait(timeout + 1.0):
+                with self.lock:
+                    # The worker normally owns timeout completion. This bounded
+                    # fallback covers a worker that failed before signaling.
+                    if self.active_event is event and generation == self.generation:
+                        self.last_command_result = f"TIMEOUT set_state {state} after {int(timeout + .999)}s"
+                        self.last_error = self.last_command_result
+                        if self._wire_pending and self._wire_pending.get("event") is event:
+                            self._wire_pending = None
+                        cancel.set()
                 event.set()
-                self.log("TIMEOUT", f"set_state after {timeout}s; pending request cleared")
-        with self.lock:
-            if generation != self.generation:
-                raise RequestCancelled("State request cancelled by disconnect")
-            result = self.last_command_result
-            if result != f"CONFIRMED {state}":
-                if result.startswith("TIMEOUT"):
-                    raise TimeoutError(result)
-                raise RuntimeError(result)
-            return {"ok": True, "state": state, "result": result,
-                    "ack_latency_ms": self.ack_latency_ms,
-                    "agent": self.confirmed_agent}
+                self.log("TIMEOUT", f"set_state {state} ACK wait expired")
+            with self.lock:
+                if generation != self.generation:
+                    raise RequestCancelled("State request cancelled by disconnect")
+                result = self.last_command_result
+                if result != f"CONFIRMED {state}":
+                    if result.startswith("TIMEOUT"):
+                        raise TimeoutError(result)
+                    raise RuntimeError(result)
+                return {"ok": True, "state": state, "result": result,
+                        "ack_latency_ms": self.ack_latency_ms,
+                        "agent": self.confirmed_agent}
+        finally:
+            self._release_usb_slot(generation, event)
 
     def send_permission_request(self, request):
         if not isinstance(request, dict): raise ValueError("permission request must be an object")
         scoped = "operation" in request and "project" in request
+        expiry = request.get("expires_in_s", self.get_timeout())
+        if type(expiry) is not int or not 1 <= expiry <= 40:
+            raise ValueError("permission request expires_in_s must be from 1 to 40")
         with self.lock:
             if not self.permission_ui_supported:
                 raise RuntimeError("Connected firmware does not advertise permission_ui")
@@ -285,47 +293,63 @@ class DeviceBridge:
                 raise RuntimeError("Connected firmware does not advertise permission_review_only")
             if not self.ser or not self.ser.is_open or self.state != "CONNECTED":
                 raise RuntimeError("Wio is not connected")
-            if self.request_pending: raise RuntimeError("A USB request is already pending")
-            event, cancel = self._prepare_request_locked("permission_request", None)
-            generation, timeout = self.generation, self.timeout_seconds
+            connection_generation = self.generation
+        with self._usb_condition:
+            generation, event, cancel, remaining = self._reserve_usb_slot_locked(
+                "permission_request", None, expiry, priority=0,
+                expected_generation=connection_generation)
+            timeout = min(self.timeout_seconds, remaining)
+            expires_in_s = max(1, min(expiry, int(remaining + .999)))
         payload = {"request_id": request["request_id"], "session_id": request["session_id"],
-                   "agent": request["agent"], "expires_in_s": request["expires_in_s"]}
+                   "agent": request["agent"], "expires_in_s": expires_in_s}
         if "operation" in request and "project" in request:
             payload.update(operation=request["operation"], project=request["project"])
             if request.get("review_only") is True:
                 payload["review_only"] = True
         else:
             payload["description"] = request["description"]
-        self._start_worker(generation, event, cancel, "permission_request", None, timeout,
-                           stabilize=False, payload=payload)
-        if not event.wait(timeout + 1.0):
+        try:
+            self._start_worker(generation, event, cancel, "permission_request", None, timeout,
+                               stabilize=False, payload=payload)
+            if not event.wait(timeout + 1.0):
+                with self.lock:
+                    if self.active_event is event:
+                        self.last_command_result = "TIMEOUT permission_request"
+                        self.last_error = self.last_command_result
+                        if self._wire_pending and self._wire_pending.get("event") is event:
+                            self._wire_pending = None
+                cancel.set()
+                event.set()
             with self.lock:
-                if self.active_event is event:
-                    self.last_command_result = "TIMEOUT permission_request"
-                    self.request_pending = False; self.active_event = self.active_cancel = None
-                    self._wire_pending = None
-            cancel.set()
-        with self.lock:
-            if generation != self.generation: raise RequestCancelled("Permission request cancelled by disconnect")
-            if self.last_command_result != "CONFIRMED permission_request":
-                raise RuntimeError(self.last_command_result)
-        return {"ok": True, "request_id": request["request_id"], "result": "ACKNOWLEDGED"}
+                if generation != self.generation:
+                    raise RequestCancelled("Permission request cancelled by disconnect")
+                if self.last_command_result != "CONFIRMED permission_request":
+                    raise RuntimeError(self.last_command_result)
+            return {"ok": True, "request_id": request["request_id"], "result": "ACKNOWLEDGED"}
+        finally:
+            self._release_usb_slot(generation, event)
 
-    def send_permission_cancel(self, request_id, session_id):
-        with self.lock:
+    def send_permission_cancel(self, request_id, session_id, queue_timeout=None):
+        with self._usb_condition:
             if not self.permission_ui_supported or not self.ser or self.state != "CONNECTED":
                 raise RuntimeError("Permission UI firmware is not connected")
-            if self.request_pending: raise RuntimeError("A USB request is already pending")
-            event, cancel = self._prepare_request_locked("permission_cancel", None)
-            generation, timeout = self.generation, self.timeout_seconds
-        self._start_worker(generation, event, cancel, "permission_cancel", None, timeout,
-                           stabilize=False, payload={"request_id": request_id, "session_id": session_id})
-        if not event.wait(timeout + 1.0): cancel.set(); raise TimeoutError("Permission cancel ACK timed out")
-        with self.lock:
-            if generation != self.generation: raise RequestCancelled("Cancel request cancelled by disconnect")
-            if self.last_command_result != "CONFIRMED permission_cancel":
-                raise RuntimeError(self.last_command_result)
-        return {"ok": True, "result": "CANCEL_ACKNOWLEDGED"}
+            slot_timeout = self.timeout_seconds if queue_timeout is None else max(
+                0.001, min(self.timeout_seconds, float(queue_timeout)))
+            generation, event, cancel, timeout = self._reserve_usb_slot_locked(
+                "permission_cancel", None, slot_timeout, priority=0)
+        try:
+            self._start_worker(generation, event, cancel, "permission_cancel", None, timeout,
+                               stabilize=False, payload={"request_id": request_id, "session_id": session_id})
+            if not event.wait(timeout + 1.0):
+                cancel.set()
+                raise TimeoutError("Permission cancel ACK timed out")
+            with self.lock:
+                if generation != self.generation: raise RequestCancelled("Cancel request cancelled by disconnect")
+                if self.last_command_result != "CONFIRMED permission_cancel":
+                    raise RuntimeError(self.last_command_result)
+            return {"ok": True, "result": "CANCEL_ACKNOWLEDGED"}
+        finally:
+            self._release_usb_slot(generation, event)
 
     def _prepare_request_locked(self, kind, requested_state):
         self.request_pending = True
@@ -340,6 +364,66 @@ class DeviceBridge:
             self.last_command_result = "PENDING permission_cancel"
         return self.active_event, self.active_cancel
 
+    def _reserve_usb_slot_locked(self, kind, requested_state, timeout, priority,
+                                 expected_generation=None):
+        """Reserve the sole command/ACK slot; permission traffic outranks states."""
+        if not self.ser or not self.ser.is_open or self.state != "CONNECTED":
+            raise RuntimeError("Wio is not connected")
+        generation = self.generation
+        if expected_generation is not None and generation != expected_generation:
+            raise RequestCancelled("USB connection changed before the permission command was queued")
+        started = time.monotonic()
+        deadline = started + max(0.001, float(timeout))
+        ticket = None
+        if self.request_pending or self._usb_waiters:
+            if len(self._usb_waiters) >= MAX_USB_WAITERS:
+                self.log("USB BUSY", f"USB_BUSY: bounded queue full; command={kind}")
+                raise UsbBusyError("USB_BUSY: bounded command queue is full")
+            self._usb_waiter_sequence += 1
+            ticket = (priority, self._usb_waiter_sequence, kind)
+            self._usb_waiters.append(ticket)
+            self._usb_waiters.sort()
+            try:
+                while self.request_pending or not self._usb_waiters or self._usb_waiters[0] != ticket:
+                    if (generation != self.generation or not self.ser or not self.ser.is_open
+                            or self.state != "CONNECTED"):
+                        raise RequestCancelled("USB command cancelled by disconnect")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        active = self._active_command or "another USB command"
+                        self.log("USB BUSY", f"USB_BUSY: {kind} waited for {active} ACK until timeout")
+                        raise UsbBusyError(f"USB_BUSY: timed out waiting behind {active}")
+                    self._usb_condition.wait(remaining)
+                    self._usb_waiters.sort()
+            finally:
+                if ticket in self._usb_waiters:
+                    self._usb_waiters.remove(ticket)
+                    self._usb_condition.notify_all()
+
+        if (generation != self.generation or not self.ser or not self.ser.is_open
+                or self.state != "CONNECTED"):
+            raise RequestCancelled("USB command cancelled by disconnect")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            self.log("USB BUSY", f"USB_BUSY: {kind} did not acquire the command slot before timeout")
+            raise UsbBusyError("USB_BUSY: command slot wait expired")
+        event, cancel = self._prepare_request_locked(kind, requested_state)
+        self._active_command = kind
+        if ticket:
+            waited_ms = int((time.monotonic() - started) * 1000)
+            self.log("USB QUEUE", f"priority command={kind} acquired slot after {waited_ms} ms")
+        return generation, event, cancel, remaining
+
+    def _release_usb_slot(self, generation, event):
+        with self._usb_condition:
+            if generation == self.generation and self.active_event is event:
+                self.request_pending = False
+                self.pending_state = None
+                self.active_event = None
+                self.active_cancel = None
+                self._active_command = None
+                self._usb_condition.notify_all()
+
     def _start_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize,
                       requested_agent=None, payload=None):
         worker = threading.Thread(target=self._request_worker,
@@ -353,6 +437,12 @@ class DeviceBridge:
         with self.lock:
             ser = self.ser
         if ser is None:
+            with self.lock:
+                self.last_error = "Wio serial port is unavailable"
+                self.last_command_result = f"ERROR {self.last_error}"
+                if kind == "hello":
+                    self._release_usb_slot(generation, event)
+            event.set()
             return
         if stabilize:
             if cancel.wait(SETTLE_SECONDS):
@@ -408,13 +498,12 @@ class DeviceBridge:
                         self.last_error = f"No matching hello ACK within {timeout}s"
                         self.identity_legacy_reason = self.last_error
                     elif kind == "set_state":
-                        self.last_command_result = f"TIMEOUT set_state {requested_state} after {timeout}s"
+                        self.last_command_result = (
+                            f"TIMEOUT set_state {requested_state} after {int(timeout + .999)}s")
                     else:
                         self.last_command_result = "TIMEOUT permission_request"
-                    self.request_pending = False
-                    self.pending_state = None
-                    self.active_event = None
-                    self.active_cancel = None
+                    if kind == "hello":
+                        self._release_usb_slot(generation, event)
             self.log("TIMEOUT", f"{kind} after {timeout}s")
             event.set()
         except (SerialException, OSError, RuntimeError) as exc:
@@ -430,10 +519,8 @@ class DeviceBridge:
                         self.last_command_result = f"ERROR {exc}"
                     else:
                         self.last_command_result = f"ERROR {exc}"
-                    self.request_pending = False
-                    self.pending_state = None
-                    self.active_event = None
-                    self.active_cancel = None
+                    if kind == "hello":
+                        self._release_usb_slot(generation, event)
             if not cancel.is_set():
                 self.log("ERROR", str(exc))
             event.set()
@@ -506,9 +593,11 @@ class DeviceBridge:
             if error:
                 self.last_error = error
                 self.last_command_result = f"ERROR {error}"
-                self.request_pending = False; self.pending_state = None
-                self.active_event = self.active_cancel = None; self._wire_pending = None
-                event.set(); return
+                self._wire_pending = None
+                if kind == "hello":
+                    self._release_usb_slot(generation, event)
+                event.set()
+                return
             latency = round((time.monotonic() - pending["started"]) * 1000.0, 2)
             self.ack_latency_ms = latency
             if kind == "hello":
@@ -539,15 +628,16 @@ class DeviceBridge:
                 if ack_agent is not None and ack_agent != pending["agent"]:
                     self.last_error = "ACK agent does not match the requested identity"
                     self.last_command_result = f"ERROR {self.last_error}"
-                    self.request_pending = False; self.pending_state = None
-                    self.active_event = self.active_cancel = None; self._wire_pending = None
-                    event.set(); return
+                    self._wire_pending = None
+                    event.set()
+                    return
                 self.last_confirmed_state = state; self.confirmed_agent = ack_agent
                 self.last_command_result = f"CONFIRMED {state}"
             else:
                 self.last_command_result = f"CONFIRMED {kind}"
-            self.request_pending = False; self.pending_state = None
-            self.active_event = self.active_cancel = None; self._wire_pending = None
+            self._wire_pending = None
+            if kind == "hello":
+                self._release_usb_slot(generation, event)
         self.log("ACK RX", f"id={response.get('id')} type={kind}")
         self.log("LATENCY", f"{latency:.2f} ms")
         if kind == "hello" and self.lifecycle: self.lifecycle.on_bridge_ready()
@@ -559,7 +649,7 @@ class DeviceBridge:
         if self.is_connected() and owner and hasattr(owner, "status"):
             current = owner.status()
             if current.get("status") == "PENDING" and current.get("device_sent"):
-                try: self.send_permission_cancel(current["request_id"], current["session_id"])
+                try: self.send_permission_cancel(current["request_id"], current["session_id"], queue_timeout=1)
                 except (RuntimeError, TimeoutError, RequestCancelled) as exc:
                     self.log("PERMISSION CANCEL", f"could not notify Wio before disconnect: {exc}")
         with self.lock:
@@ -570,6 +660,8 @@ class DeviceBridge:
             reader_stop, self._reader_stop = self._reader_stop, None
             self._reader_thread = None
             self._wire_pending = None
+            self._usb_waiters.clear()
+            self._active_command = None
             port, self.port = self.port, ""
             self.state = "DISCONNECTED"
             self.firmware = ""
@@ -583,6 +675,7 @@ class DeviceBridge:
             self.request_pending = False
             self.pending_state = None
             self.active_event = self.active_cancel = None
+            self._usb_condition.notify_all()
             if was_pending_state:
                 self.last_command_result = f"CANCELLED {was_pending_state}"
         if cancel:
@@ -703,7 +796,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid(),
                              "host_version": HOST_VERSION,
                              "bridge_path": str(Path(__file__).resolve()),
-                             "diagnostic_schema": 6})
+                             "diagnostic_schema": 7})
         elif self.path == "/api/v1/session": self._json(200, {"token": bridge.token})
         elif self.path == "/api/v1/devices": self._json(200, {"devices": bridge.ports()})
         elif self.path == "/api/v1/status":

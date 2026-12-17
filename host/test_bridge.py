@@ -344,19 +344,106 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(status["state"], "CONNECTED")
         self.assertTrue(self.device.is_open)
 
-    def test_only_one_state_request_can_be_pending(self):
+    def test_concurrent_state_commands_are_serialized(self):
         self.connect()
         self.device.ack_delay = .25
         result = []
         worker = threading.Thread(target=lambda: result.append(self.bridge.set_state("WORKING", 1)), daemon=True)
         worker.start()
         self.assertTrue(self.wait_for(lambda: self.bridge.status()["request_pending"]))
-        with self.assertRaisesRegex(RuntimeError, "already pending"):
-            self.bridge.set_state("THINKING", 1)
-        worker.join(timeout=1.5)
+        second_result = []
+        second = threading.Thread(target=lambda: second_result.append(
+            self.bridge.set_state("THINKING", 2)), daemon=True)
+        second.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_queue"] == ["set_state"]))
+        worker.join(timeout=2.0)
+        second.join(timeout=2.0)
         self.assertFalse(worker.is_alive())
-        self.assertEqual(self.bridge.status()["last_confirmed_state"], "WORKING")
-        self.assertEqual(len([json.loads(row)["type"] for row in self.device.writes if json.loads(row)["type"] == "set_state"]), 1)
+        self.assertFalse(second.is_alive())
+        self.assertEqual(result[0]["state"], "WORKING")
+        self.assertEqual(second_result[0]["state"], "THINKING")
+        self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
+        states = [json.loads(row)["state"] for row in self.device.writes
+                  if json.loads(row)["type"] == "set_state"]
+        self.assertEqual(states, ["WORKING", "THINKING"])
+
+    def test_waiting_user_ack_is_serialized_before_priority_permission_request(self):
+        self.agent_capable = True
+        self.connect()
+        self.device.ack_delay = .2
+        state_result, permission_result, deferred_state_result, errors = [], [], [], []
+
+        def capture(target, call):
+            try: target.append(call())
+            except Exception as exc: errors.append(exc)
+
+        state = threading.Thread(target=capture, args=(state_result, lambda: self.bridge.set_state(
+            "WAITING_USER", 2, lifecycle=True, agent="CLAUDE_CODE")), daemon=True)
+        state.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_active_command"] == "set_state"))
+
+        request = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                   "agent": "CLAUDE_CODE", "description": "mkdir -p tests", "expires_in_s": 5}
+        permission = threading.Thread(target=capture, args=(permission_result,
+                                    lambda: self.bridge.send_permission_request(request)), daemon=True)
+        permission.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_queue"] == ["permission_request"]))
+        self.assertEqual(self.bridge.status()["usb_active_command"], "set_state")
+        deferred_state = threading.Thread(target=capture, args=(deferred_state_result,
+                                         lambda: self.bridge.set_state("THINKING", 2, lifecycle=True,
+                                                                       agent="CLAUDE_CODE")), daemon=True)
+        deferred_state.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_queue"] ==
+                                      ["permission_request", "set_state"]))
+
+        state.join(timeout=2.0)
+        permission.join(timeout=2.0)
+        deferred_state.join(timeout=2.0)
+        self.assertFalse(state.is_alive())
+        self.assertFalse(permission.is_alive())
+        self.assertFalse(deferred_state.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(state_result[0]["result"], "CONFIRMED WAITING_USER")
+        self.assertEqual(permission_result[0]["result"], "ACKNOWLEDGED")
+        self.assertEqual(deferred_state_result[0]["result"], "CONFIRMED THINKING")
+        commands = [json.loads(row) for row in self.device.writes]
+        commands = [row for row in commands if row["type"] in ("set_state", "permission_request")]
+        self.assertEqual([row["type"] for row in commands],
+                         ["set_state", "permission_request", "set_state"])
+        self.assertEqual(commands[0]["state"], "WAITING_USER")
+        self.assertEqual(commands[1]["request_id"], request["request_id"])
+        self.assertEqual(commands[2]["state"], "THINKING")
+        self.assertTrue(any(row["category"] == "USB QUEUE" for row in self.bridge.logs))
+        self.assertEqual(self.bridge.status()["usb_queue_depth"], 0)
+
+    def test_permission_queue_expiry_is_bounded_and_reports_usb_busy(self):
+        self.agent_capable = True
+        self.connect()
+        self.device.respond = False
+        state_errors = []
+        state = threading.Thread(target=lambda: self._capture_error(
+            state_errors, lambda: self.bridge.set_state("WAITING_USER", 2, lifecycle=True)), daemon=True)
+        state.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_active_command"] == "set_state"))
+        request = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                   "agent": "CLAUDE_CODE", "description": "mkdir -p tests", "expires_in_s": 1}
+        started = time.monotonic()
+        with self.assertRaises(bridge.UsbBusyError):
+            self.bridge.send_permission_request(request)
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertTrue(any("USB_BUSY" in row["message"] and "set_state" in row["message"]
+                            for row in self.bridge.logs))
+        state.join(timeout=3.0)
+        self.assertFalse(state.is_alive())
+        self.assertEqual(len(state_errors), 1)
+        self.assertIsInstance(state_errors[0], TimeoutError)
+        self.assertEqual(len([row for row in self.device.writes
+                              if json.loads(row)["type"] == "permission_request"]), 0)
+
+    @staticmethod
+    def _capture_error(errors, call):
+        try: call()
+        except Exception as exc: errors.append(exc)
 
     def test_disconnect_cancels_pending_state_and_closes_port(self):
         self.connect()

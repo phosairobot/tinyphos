@@ -85,21 +85,27 @@ class PermissionApprovalManager:
     def process(self, request):
         if not self.enabled():
             self._record(request, "DISABLED")
+            self._diagnostic("disabled: interactive approval is off", request)
             return {"decision": None, "outcome": "DISABLED"}
         if not self.project_installed(request.get("project_root")):
             self._record(request, "PROJECT_NOT_INSTALLED")
+            self._diagnostic("project not registered for interactive approval", request)
             return {"decision": None, "outcome": "PROJECT_NOT_INSTALLED"}
         if not self._capability_supported() or not self._is_connected():
             self._record(request, "DEVICE_UNAVAILABLE")
+            self._diagnostic("DEVICE_UNAVAILABLE: permission UI firmware or USB connection unavailable", request)
             return {"decision": None, "outcome": "DEVICE_UNAVAILABLE"}
         if not self._scope_display_supported():
             self._record(request, "DISPLAY_UNSUPPORTED")
+            self._diagnostic("display scope capability unavailable", request)
             return {"decision": None, "outcome": "DISPLAY_UNSUPPORTED"}
         if request.get("review_only") is True and not self._review_only_supported():
             self._record(request, "REVIEW_ONLY_UNSUPPORTED")
+            self._diagnostic("review-only capability unavailable", request)
             return {"decision": None, "outcome": "REVIEW_ONLY_UNSUPPORTED"}
         if not self._valid_request(request):
             self._record(request, "INVALID_REQUEST")
+            self._diagnostic("invalid permission request metadata or scope", request)
             return {"decision": None, "outcome": "INVALID_REQUEST"}
 
         started = time.monotonic()
@@ -111,12 +117,17 @@ class PermissionApprovalManager:
         with self._condition:
             if self._active is not None or request["request_id"] in self._completed_ids:
                 self._record_locked(request, "BUSY")
-                return {"decision": None, "outcome": "BUSY"}
-            self._active = pending
-            self._last = {key: pending.get(key) for key in (
-                "request_id", "session_id", "description", "operation", "project",
-                "review_only", "started_at")}
-            self._last.update({"outcome": "PENDING", "duration_ms": None})
+                busy = True
+            else:
+                busy = False
+                self._active = pending
+                self._last = {key: pending.get(key) for key in (
+                    "request_id", "session_id", "description", "operation", "project",
+                    "review_only", "started_at")}
+                self._last.update({"outcome": "PENDING", "duration_ms": None})
+        if busy:
+            self._diagnostic("BUSY: another permission request is active or already completed", request)
+            return {"decision": None, "outcome": "BUSY"}
 
         try:
             device_request = {key: pending[key] for key in (
@@ -126,9 +137,12 @@ class PermissionApprovalManager:
             device_request["expires_in_s"] = self._timeout_seconds
             self._send_request(device_request)
         except Exception as exc:
-            self._finish(pending, "DEVICE_UNAVAILABLE", None)
-            self._diagnostic("permission request not sent", request)
-            return {"decision": None, "outcome": "DEVICE_UNAVAILABLE"}
+            outcome = getattr(exc, "outcome", None)
+            outcome = "USB_BUSY" if outcome == "USB_BUSY" else "DEVICE_UNAVAILABLE"
+            reason = " ".join(str(exc).split())[:160] or type(exc).__name__
+            self._finish(pending, outcome, None)
+            self._diagnostic(f"{outcome}: permission request not sent: {reason}", request)
+            return {"decision": None, "outcome": outcome, "reason": reason}
 
         with self._condition:
             if self._active is pending and pending["result"] is None:
@@ -285,4 +299,5 @@ class PermissionApprovalManager:
 
     def _diagnostic(self, reason, request):
         if self._log:
-            self._log("PERMISSION", f"{reason}; request={request.get('request_id')} session={request.get('session_id')}")
+            self._log("PERMISSION", f"{reason}; event=PermissionRequest request={request.get('request_id')} "
+                      f"session={request.get('session_id')}")

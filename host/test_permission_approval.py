@@ -180,6 +180,21 @@ class PermissionApprovalTests(unittest.TestCase):
         self.assertEqual(manager.process(request)["outcome"], "REVIEW_ONLY_UNSUPPORTED")
         self.assertEqual(self.sent, [])
 
+    def test_usb_busy_is_distinct_from_device_unavailable_and_logs_reason(self):
+        class BusyError(RuntimeError):
+            outcome = "USB_BUSY"
+
+        logs = []
+        manager = PermissionApprovalManager(
+            lambda _request: (_ for _ in ()).throw(BusyError("USB_BUSY: timed out behind set_state")),
+            self.send_cancel, lambda: self.connected, lambda: self.capable,
+            self.preference_path, log=lambda category, message: logs.append((category, message)))
+        result = manager.process(self.request())
+        self.assertIsNone(result["decision"])
+        self.assertEqual(result["outcome"], "USB_BUSY")
+        self.assertEqual(manager.status()["outcome"], "USB_BUSY")
+        self.assertTrue(any("USB_BUSY: timed out behind set_state" in message for _, message in logs))
+
     def test_disabled_default_and_project_registry_fail_closed(self):
         update_preferences(self.preference_path, claude_interactive_approval_enabled=False)
         self.assertEqual(self.manager.process(self.request())["outcome"], "DISABLED")

@@ -12,7 +12,7 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-VERSION = "0.12.2-review-notices"
+VERSION = "0.12.3-usb-queue"
 ARCHIVE_ROOT = f"tinyPhos-{VERSION}"
 ROOT_ITEMS = (
     ".gitignore", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "platformio.ini",
