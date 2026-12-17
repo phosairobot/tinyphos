@@ -13,6 +13,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+from host_version import DIAGNOSTIC_SCHEMA, HOST_VERSION
 
 from lifecycle import AgentLifecycleManager, default_mode_config_path
 from integrations.claude_code.event_mapper import normalize_claude_event
@@ -35,7 +36,6 @@ DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
 MAX_USB_WAITERS = 8
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.14.0-nonblocking-review-notices"
 PERMISSION_CATEGORIES = {
     "file_reading", "file_creation", "file_modification", "directory_creation",
     "running_tests", "building_projects", "installing_dependencies", "git_commit",
@@ -877,7 +877,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid(),
                              "host_version": HOST_VERSION,
                              "bridge_path": str(Path(__file__).resolve()),
-                             "diagnostic_schema": 9})
+                             "diagnostic_schema": DIAGNOSTIC_SCHEMA})
         elif self.path == "/api/v1/session": self._json(200, {"token": bridge.token})
         elif self.path == "/api/v1/devices": self._json(200, {"devices": bridge.ports()})
         elif self.path == "/api/v1/status":

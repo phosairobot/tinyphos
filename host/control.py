@@ -13,8 +13,10 @@ import webbrowser
 from pathlib import Path
 try:
     from .process_lock import exclusive_file_lock
+    from .host_version import DIAGNOSTIC_SCHEMA, HOST_VERSION
 except ImportError:  # control.py is also invoked directly by the CLI and VS Code
     from process_lock import exclusive_file_lock
+    from host_version import DIAGNOSTIC_SCHEMA, HOST_VERSION
 
 HOST_DIR = Path(__file__).resolve().parent
 ROOT = HOST_DIR.parent
@@ -23,8 +25,6 @@ CONTROL_LOCK = HOST_DIR / ".control.lock"
 LOG_FILE = HOST_DIR / "bridge.log"
 VENV = HOST_DIR / ".venv"
 CORE = ROOT / ".pio-core"
-HOST_VERSION = "0.14.0-nonblocking-review-notices"
-DIAGNOSTIC_SCHEMA = 10
 
 
 def python_in_venv():

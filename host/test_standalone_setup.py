@@ -2,8 +2,11 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import tempfile
+import threading
 import unittest
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -24,6 +27,32 @@ SPEC.loader.exec_module(setup)
 
 
 class StandaloneSetupTests(unittest.TestCase):
+    def test_real_bridge_health_endpoint_matches_controller_version_and_schema(self):
+        import sys
+
+        host_path = str(HOST_DIR)
+        added_path = host_path not in sys.path
+        if added_path:
+            sys.path.insert(0, host_path)
+        try:
+            import bridge
+            server = bridge.ThreadingHTTPServer(("127.0.0.1", 0), bridge.Handler)
+        finally:
+            if added_path:
+                sys.path.remove(host_path)
+        server.daemon_threads = True
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        worker.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/health", timeout=2) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(payload["pid"], os.getpid())
+            self.assertTrue(health_matches_current_bridge(payload), payload)
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=2)
+
     def test_mode_preference_uses_native_config_directory_per_platform(self):
         self.assertEqual(default_mode_config_path("darwin", {}, "/Users/test"),
                          Path("/Users/test/Library/Application Support/tinyPhos/host.json"))
