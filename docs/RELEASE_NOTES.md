@@ -17,6 +17,7 @@ This release prepares the owner-tested M4.5b Control Center and web-based Claude
 ### Automated release checks
 
 - Host: Python 3.11.6; **169 tests passed** (`python3 -m unittest discover -s host -p 'test_*.py'`).
+- Dashboard: Node.js v22.11.0; **4 interface regression tests passed** (`node --test host/dashboard/test_dashboard.js`).
 - Firmware regression: Apple clang 17.0.0; **10 C++11 regression executables passed**.
 - PlatformIO Core 6.2.0 build: **PASS**, environment `seeed_wio_terminal`; Platform Atmel SAM 6.3.1, Seeed Arduino framework 1.8.2+sha.28c4ac5, ARM GCC 7.2.1.
 - Firmware memory: **9,560 bytes RAM (4.9% of 196,608)** and **99,080 bytes Flash (19.5% of 507,904)**.

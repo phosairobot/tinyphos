@@ -89,7 +89,8 @@ Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware r
 
 - [x] Preserve the owner-tested M4.5b baseline as an archive and annotated stable tag.
 - [x] Update release documentation and the source distribution package; report automated checks separately from hardware validation.
-- [ ] Integrate to `dev` only after host tests, firmware regression tests, PlatformIO build, and distribution audit pass.
+- [x] Integrate to `dev` after host tests, dashboard regression tests, firmware regression tests, PlatformIO build, and distribution audit passed.
+- [x] Push the integration to `dev`; `main` remains unchanged.
 - [ ] Keep live Claude/Codex permission decisions and firmware 0.9.5 review notices as project-owner physical/live validation items.
 
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
