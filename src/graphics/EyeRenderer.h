@@ -16,7 +16,9 @@ class EyeRenderer {
   EyeRenderer();
   ~EyeRenderer();
   void begin(TFT_eSPI& display);
-  void update(uint32_t now);
+  // Advances expression and blink scheduling even when the display is occupied
+  // by another UI; draw=false leaves all pending eye damage invalidated.
+  void update(uint32_t now,bool draw=true);
   void render();
   void setColor(uint16_t color);
   void setStyle(EyeStyle style);

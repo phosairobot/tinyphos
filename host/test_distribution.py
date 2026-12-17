@@ -21,6 +21,7 @@ class DistributionTests(unittest.TestCase):
             "launchers/windows/Setup.bat", "launchers/windows/Start.bat", "launchers/windows/Stop.bat",
             "launchers/linux/setup.sh", "launchers/linux/start.sh", "launchers/linux/stop.sh",
             "host/integrations/claude_code/hook_adapter.py", "host/dashboard/index.html",
+            "host/host_version.py",
             "include/AgentIdentity.h", "src/graphics/AgentDisplay.cpp",
             "docs/previews/emotional-eyes-0.8.1.png", "docs/previews/agent-display-0.9.0.png",
             "test/test_agent_display.cpp", "test/test_eye_expressions.cpp",

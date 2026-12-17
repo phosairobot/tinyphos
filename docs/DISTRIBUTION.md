@@ -8,6 +8,6 @@ From the project directory:
 python3 scripts/build_distribution.py
 ```
 
-The script writes `dist/tinyPhos-0.10.1-handshake-diagnostics.zip`, checks ZIP paths and excluded files, extracts into a temporary directory containing spaces, then runs the extracted setup entry point. The generated `dist/` folder is local output and is not included in the archive. This is a source distribution; firmware binaries are intentionally excluded.
+The script writes `dist/tinyPhos-0.12.4-informative-permissions.zip`, checks ZIP paths and excluded files, extracts into a temporary directory containing spaces, then runs the extracted setup entry point. The generated `dist/` folder is local output and is not included in the archive. This is a source distribution; firmware binaries are intentionally excluded.
 
 Keep the archive and extracted directory together for the host setup. The project uses relative paths and can be moved after extraction. See [the standalone setup guide](../README.md#install) and [the cross-platform setup notes](USB_SETUP.md).

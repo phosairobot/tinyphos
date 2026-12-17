@@ -93,6 +93,8 @@ On Windows PowerShell, use `py -3 setup.py`, `py -3 start.py`, and `py -3 stop.p
 
 Claude Code and OpenAI Codex are supported through their native hooks and share the tinyPhos host and Wio display. Choose **2 — Configure Claude Code** or **3 — Configure Codex** in Setup, then select project or global installation. Each agent keeps its own configuration and trust controls. See the [Claude Code setup guide](docs/CLAUDE_CODE_SETUP.md) and [Codex setup guide](docs/CODEX_SETUP.md) for supported versions and limitations.
 
+Optional Claude Code interactive approval is available for project hooks. It can approve a narrowly scoped directory creation once; other permission requests can be routed to the Wio for **Review on Computer**. It is disabled by default. See the [interactive approval guide](docs/CLAUDE_INTERACTIVE_APPROVAL.md).
+
 In AUTO mode, Claude Code and Codex can send events at the same time; the display identifies the agent responsible for the selected state.
 
 ### Privacy
@@ -101,14 +103,26 @@ The optional adapters run on your computer and send allowlisted lifecycle metada
 
 ### Use the Control Center
 
-Run **Start**, connect the Wio from the dashboard, then choose a mode:
+Run **Start**, refresh devices if needed, select the Wio Terminal and press **Connect**. The dashboard shows the connection, firmware compatibility, agent readiness and current activity. Use **Agent configuration** to choose a project folder or enter its absolute path, install or repair lifecycle hooks, verify them, or remove only tinyPhos entries. Optional project approval hooks are installed separately; their approval switches remain off until enabled. Global lifecycle changes and removals require confirmation. Choose a mode:
 
 - **MANUAL** — Explore expressions and control the device from the dashboard.
 - **CLAUDE CODE** — Let tinyPhos respond to Claude Code activity.
 - **CODEX** — Let tinyPhos respond to Codex activity.
 - **AUTO** — Accept activity from both agents and coordinate simultaneous sessions.
 
-Use **Stop** when you are finished. The host does not install a background service or start automatically at login.
+Manual expression controls appear only in MANUAL mode. The **Interactive approval** section has separate Claude Code and Codex switches; each stays off until enabled. Permission notices appear in the dashboard while active and ask you to review the request on your computer.
+
+Use the theme switch in the top right to choose light or dark appearance. If connection or firmware checks fail, the dashboard displays the reported issue below the controls. Use **Stop** when you are finished. The host does not install a background service or start automatically at login.
+
+Dashboard preview (desktop and mobile): [desktop](docs/previews/control-center-m4.5b-desktop.svg) · [mobile](docs/previews/control-center-m4.5b-mobile.svg).
+
+Agent hook setup is managed from **Agent configuration** in the local Control Center. See [Claude Code setup](docs/CLAUDE_CODE_SETUP.md) and [Codex setup](docs/CODEX_SETUP.md) for project/global lifecycle setup, optional project approval hooks, verification, repair and removal. The standalone `setup.py` and platform launchers remain available as alternatives and recovery tools.
+
+After hook installation, review and trust the hook in Claude Code or Codex using its native trust workflow. tinyPhos reports **Trust Review Required** until verification can confirm the local settings; it never grants trust or changes approval or sandbox policies. `python3 setup.py` and the platform launchers remain available as setup and recovery alternatives.
+
+![tinyPhos Control Center desktop preview](docs/previews/control-center-m4.5b-desktop.svg)
+
+![tinyPhos Control Center mobile preview](docs/previews/control-center-m4.5b-mobile.svg)
 
 For motion, controls and mute, see [Physical controls](docs/HARDWARE_CONTROLS.md). For setup and troubleshooting, see [Claude Code setup](docs/CLAUDE_CODE_SETUP.md), [Codex setup](docs/CODEX_SETUP.md) and [USB setup](docs/USB_SETUP.md).
 

@@ -103,7 +103,7 @@ void EyeRenderer::updateExpressionRendering() {
   }
 }
 
-void EyeRenderer::update(uint32_t now) {
+void EyeRenderer::update(uint32_t now,bool draw) {
   if (expressionController_.update(now)) updateExpressionRendering();
   if (!blinking_ && static_cast<int32_t>(now-nextBlink_)>=0) blink();
   if (blinking_ && now-blinkStarted_>=150) {
@@ -111,7 +111,7 @@ void EyeRenderer::update(uint32_t now) {
     nextBlink_=now+random(1800,5200);
     invalidateBase();
   }
-  if (baseDirty_ || pupilDirty_) render();
+  if (draw && (baseDirty_ || pupilDirty_)) render();
 }
 
 void EyeRenderer::render() {

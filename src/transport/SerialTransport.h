@@ -9,9 +9,13 @@ enum class BridgeState : uint8_t { Disconnected, Handshaking, Connected };
 class SerialTransport {
  public:
   using StateHandler = bool (*)(AgentState state,AgentIdentity agent,void* context);
+  using PermissionHandler = bool (*)(const SerialProtocolMessage& message,void* context);
   void begin();
   void update(uint32_t now);
   void setStateHandler(StateHandler handler,void* context) { stateHandler_=handler; stateHandlerContext_=context; }
+  void setPermissionHandler(PermissionHandler handler,void* context) { permissionHandler_=handler; permissionHandlerContext_=context; }
+  bool sendPermissionResponse(const char* requestId,const char* sessionId,const char* choice);
+  bool sendPermissionCancel(const char* requestId,const char* sessionId);
   void setStatusInfo(const char* imuState,uint32_t uptimeSeconds);
   void setRenderMetrics(float fps,uint32_t maxFrameUs,uint32_t fullScreenClears,uint32_t renders,uint32_t invalidations);
   BridgeState bridgeState() const { return bridgeState_; }
@@ -23,7 +27,7 @@ class SerialTransport {
   uint32_t handshakeCount() const { return handshakeCount_; }
   uint32_t timeoutCount() const { return timeoutCount_; }
  private:
-  static constexpr size_t RxCapacity=256;
+  static constexpr size_t RxCapacity=320;
   static constexpr size_t TxCapacity=4;
   static constexpr size_t TxMessageCapacity=448;
   static constexpr size_t RxBudgetPerUpdate=64;
@@ -37,6 +41,8 @@ class SerialTransport {
   uint32_t lastRxAt_=0,lastHeartbeatAt_=0,handshakeAt_=0,rxErrors_=0,txDrops_=0;
   uint32_t serialTxCount_=0,serialRxCount_=0,handshakeCount_=0,timeoutCount_=0;
   uint32_t maxFrameUs_=0,fullScreenClears_=0,renderCount_=0,invalidationCount_=0;
+  char pendingPermissionEventId_[25]{};
+  bool pendingPermissionEventAck_=false;
   float fps_=0.0f;
   bool started_=false,discardingLine_=false,pendingHeartbeat_=false;
   char imuState_[20]="IMU_UNKNOWN";
@@ -44,12 +50,15 @@ class SerialTransport {
   BridgeState bridgeState_=BridgeState::Disconnected;
   StateHandler stateHandler_=nullptr;
   void* stateHandlerContext_=nullptr;
+  PermissionHandler permissionHandler_=nullptr;
+  void* permissionHandlerContext_=nullptr;
 
   void receiveByte(char c,uint32_t now);
   void processLine(uint32_t now);
   void queueError(const char* id,const char* code);
   void queueAck(const char* id,bool duplicate=false,bool hello=false);
   void queueStateAck(const char* id,const char* state,const char* agent,bool duplicate=false);
+  void queuePermissionAck(const char* id,bool duplicate=false,bool cancel=false,bool notice=false);
   void queueStatus(const char* id);
   void queueText(const char* text);
   int8_t findRecent(const char* id) const;

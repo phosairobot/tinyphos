@@ -50,6 +50,19 @@ void testAllLifecycleProfilesAndStyles() {
   assert(renderer.renderCount()>20);
 }
 
+void testAnimationCanAdvanceWithoutDrawingDuringPermissionDisplay() {
+  TFT_eSPI display;
+  EyeRenderer renderer;
+  testNow=100;
+  renderer.begin(display);
+  const uint32_t rendered=renderer.renderCount();
+  renderer.setGaze(0.8f,-0.5f);
+  renderer.update(testNow+33,false);
+  assert(renderer.renderCount()==rendered);
+  renderer.update(testNow+66,true);
+  assert(renderer.renderCount()>rendered);
+}
+
 bool encloses(const EyeBounds& outer,const EyeBounds& inner) {
   return outer.valid && inner.valid && outer.x<=inner.x && outer.y<=inner.y &&
       outer.x+outer.width>=inner.x+inner.width && outer.y+outer.height>=inner.y+inner.height;
@@ -171,6 +184,7 @@ void testExpressionShapesAreDistinctAndGazeOffsetsAreIntentional() {
 }
 
 int main() {
+  testAnimationCanAdvanceWithoutDrawingDuringPermissionDisplay();
   testAllLifecycleProfilesAndStyles();
   testAllOrderedStateTransitionsCoverPreviousGeometry();
   testSmoothTransitionsAndFrameRateIndependence();

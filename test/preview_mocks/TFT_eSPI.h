@@ -9,6 +9,8 @@
 
 #define TFT_BLACK 0x0000
 #define TFT_WHITE 0xFFFF
+#define TFT_CYAN 0x07FF
+#define TFT_CYAN 0x07FF
 
 class TFT_eSPI {
  public:

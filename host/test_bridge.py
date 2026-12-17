@@ -9,19 +9,24 @@ from unittest.mock import patch
 
 import bridge
 from integrations.codex.hook_adapter import sanitized_event
+from permission_demo import PermissionDemo
 
 
 class FakeSerial:
     instances = []
 
     def __init__(self, respond=True, ack_delay=0.0, wrong_id=False, wrong_state=False,
-                 agent_capable=False, firmware=None):
+                 agent_capable=False, scope_display=False, firmware=None):
         self.is_open = True
         self.respond = respond
         self.ack_delay = ack_delay
         self.wrong_id = wrong_id
         self.wrong_state = wrong_state
         self.agent_capable = agent_capable
+        self.scope_display = scope_display
+        self.review_only = False
+        self.categories = False
+        self.permission_notice = False
         self.firmware = firmware or ("0.9.0-agent-display" if agent_capable else "0.5.0-lifecycle")
         self.rx = queue.Queue()
         self.writes = []
@@ -36,7 +41,21 @@ class FakeSerial:
             reply = {"v": 1, "id": "wrong-id" if self.wrong_id else request["id"],
                      "type": "ack", "device": "tinyPhos", "firmware": self.firmware}
             if request["type"] == "hello" and self.agent_capable:
-                reply["capabilities"] = ["agent_identity"]
+                reply["capabilities"] = ["agent_identity", "permission_ui"]
+                if self.scope_display:
+                    reply["capabilities"].append("permission_scope_display")
+                if self.review_only:
+                    reply["capabilities"].append("permission_review_only")
+                if self.categories:
+                    reply["capabilities"].append("permission_categories")
+                if self.permission_notice:
+                    reply["capabilities"].append("permission_notice")
+            if request["type"] == "permission_request":
+                reply["permission_request"] = True
+            if request["type"] == "permission_cancel":
+                reply["permission_cancel"] = True
+            if request["type"] == "permission_notice":
+                reply["permission_notice"] = True
             if request["type"] == "set_state":
                 reply["state"] = "IDLE" if self.wrong_state else request.get("state")
                 if self.agent_capable:
@@ -55,6 +74,12 @@ class FakeSerial:
         try: return self.rx.get(timeout=.01)
         except queue.Empty: return b""
 
+    def read_until(self, expected=b"\n"):
+        return self.read(4096)
+
+    def read_until(self, expected=b"\n"):
+        return self.read(4096)
+
     def close(self): self.is_open = False
 
 
@@ -63,6 +88,8 @@ class BridgeTests(unittest.TestCase):
         FakeSerial.instances.clear()
         self.device = None
         self.bridge = bridge.DeviceBridge()
+        self.permission_demo = PermissionDemo()
+        self.bridge.permission_event_handler = self.permission_demo.handle_device_message
         self.port = SimpleNamespace(device="PORT-WIO-01", description="Wio Terminal", hwid="test")
         port_record = {"device": self.port.device, "description": self.port.description, "hwid": self.port.hwid,
                        "vid": None, "pid": None}
@@ -73,7 +100,11 @@ class BridgeTests(unittest.TestCase):
 
     def make_device(self, **kwargs):
         self.device = FakeSerial(agent_capable=getattr(self, "agent_capable", False),
+                                 scope_display=getattr(self, "scope_display_capable", False),
                                  firmware=getattr(self, "fake_firmware", None))
+        self.device.review_only = getattr(self, "review_only_capable", False)
+        self.device.categories = getattr(self, "categories_capable", False)
+        self.device.permission_notice = getattr(self, "permission_notice_capable", False)
         return self.device
 
     def tearDown(self):
@@ -132,6 +163,68 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "agent must be"):
             self.bridge.set_state("THINKING", 1, agent="MCP")
 
+    def test_permission_request_ack_and_asynchronous_device_choice(self):
+        self.agent_capable = True
+        self.connect()
+        request = self.permission_demo.create("CODEX")
+        result = self.bridge.send_permission_request({**request, "expires_in_s": 30})
+        self.permission_demo.mark_device_sent(request["request_id"])
+        self.assertEqual(result["result"], "ACKNOWLEDGED")
+        wire = json.loads(self.device.writes[-1])
+        self.assertEqual(wire["type"], "permission_request")
+        self.assertEqual(wire["request_id"], request["request_id"])
+        self.assertEqual(wire["session_id"], request["session_id"])
+        self.assertEqual(self.bridge.last_command_result, "CONFIRMED permission_request")
+
+        response = {"v": 1, "id": "perm-" + request["request_id"],
+                    "type": "permission_response", "request_id": request["request_id"],
+                    "session_id": request["session_id"], "choice": "deny"}
+        self.device.rx.put((json.dumps(response) + "\n").encode())
+        self.assertTrue(self.wait_for(lambda: self.permission_demo.status()["status"] == "COMPLETED"))
+        self.assertEqual(self.permission_demo.status()["result"], "DENY")
+        self.device.rx.put((json.dumps(response) + "\n").encode())
+        time.sleep(.04)
+        self.assertEqual(self.permission_demo.status()["result"], "DENY")
+
+    def test_permission_cancel_and_mismatched_response_are_ignored(self):
+        self.agent_capable = True
+        self.connect()
+        request = self.permission_demo.create("CLAUDE_CODE")
+        self.bridge.send_permission_request({**request, "expires_in_s": 30})
+        self.permission_demo.mark_device_sent(request["request_id"])
+        mismatched = {"v": 1, "id": "perm-wrong", "type": "permission_response",
+                      "request_id": "wrong", "session_id": request["session_id"], "choice": "allow_once"}
+        self.device.rx.put((json.dumps(mismatched) + "\n").encode())
+        self.assertTrue(self.wait_for(lambda: any("mismatched" in row["message"]
+                                                   for row in self.bridge.logs)))
+        self.assertEqual(self.permission_demo.status()["status"], "PENDING")
+        self.bridge.send_permission_cancel(request["request_id"], request["session_id"])
+        self.assertEqual(json.loads(self.device.writes[-1])["type"], "permission_cancel")
+        cancel_event = {"v": 1, "id": "cancel-" + request["request_id"],
+                        "type": "permission_cancel", "request_id": request["request_id"],
+                        "session_id": request["session_id"]}
+        self.device.rx.put((json.dumps(cancel_event) + "\n").encode())
+        self.assertTrue(self.wait_for(lambda: self.permission_demo.status()["status"] == "CANCELLED"))
+
+    def test_old_firmware_never_receives_permission_request(self):
+        self.connect()
+        self.assertFalse(self.bridge.permission_ui_supported)
+        before = len(self.device.writes)
+        with self.assertRaisesRegex(RuntimeError, "does not advertise permission_ui"):
+            self.bridge.send_permission_request({})
+        self.assertEqual(len(self.device.writes), before)
+
+    def test_disconnect_sends_cancel_and_clears_device_request(self):
+        self.agent_capable = True
+        self.connect()
+        request = self.permission_demo.create("CODEX")
+        self.bridge.send_permission_request({**request, "expires_in_s": 30})
+        self.permission_demo.mark_device_sent(request["request_id"])
+        self.bridge.disconnect()
+        commands = [json.loads(row) for row in self.device.writes]
+        self.assertIn("permission_cancel", [item["type"] for item in commands])
+        self.assertEqual(self.permission_demo.status()["status"], "CANCELLED")
+
     def test_legacy_and_agent_display_firmware_capabilities_end_to_end(self):
         self.fake_firmware = "0.8.1"
         self.connect()
@@ -153,12 +246,144 @@ class BridgeTests(unittest.TestCase):
         self.connect()
         self.assertEqual(self.bridge.firmware, "0.9.0-agent-display")
         self.assertTrue(self.bridge.status()["agent_identity_supported"])
-        self.assertEqual(self.bridge.status()["hello_capabilities_received"], ["agent_identity"])
-        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"], ["agent_identity"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_received"], ["agent_identity", "permission_ui"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"], ["agent_identity", "permission_ui"])
+        self.assertFalse(self.bridge.permission_scope_display_supported)
         codex = self.bridge.set_state("THINKING", 1, agent="CODEX")
         claude = self.bridge.set_state("THINKING", 1, agent="CLAUDE_CODE")
         self.assertEqual(codex["agent"], "CODEX")
         self.assertEqual(claude["agent"], "CLAUDE_CODE")
+
+    def test_scope_display_capability_is_recognized_only_when_firmware_advertises_it(self):
+        self.fake_firmware = "0.9.2-interactive-companion"
+        self.agent_capable = True
+        self.scope_display_capable = True
+        self.connect()
+        self.assertTrue(self.bridge.permission_ui_supported)
+        self.assertTrue(self.bridge.permission_scope_display_supported)
+        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"],
+                         ["agent_identity", "permission_ui", "permission_scope_display"])
+
+    def test_review_only_permission_is_capability_gated_and_transmitted(self):
+        self.fake_firmware = "0.9.3-interactive-companion"
+        self.agent_capable = True
+        self.scope_display_capable = True
+        self.review_only_capable = True
+        self.connect()
+        self.assertTrue(self.bridge.permission_review_only_supported)
+        request = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                   "agent": "CLAUDE_CODE", "operation": "Review required",
+                   "project": "sample", "review_only": True, "expires_in_s": 30}
+        self.bridge.send_permission_request(request)
+        wire = json.loads(self.device.writes[-1])
+        self.assertTrue(wire["review_only"])
+        self.assertEqual(wire["operation"], "Review required")
+
+    def test_presentation_category_is_sent_only_after_capability_negotiation(self):
+        self.agent_capable = True
+        self.scope_display_capable = True
+        self.review_only_capable = True
+        self.categories_capable = True
+        self.connect()
+        self.assertTrue(self.bridge.permission_categories_supported)
+        request = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                   "agent": "CLAUDE_CODE", "operation": "Review required", "project": "sample",
+                   "review_only": True, "presentation_category": "running_tests", "expires_in_s": 30}
+        self.bridge.send_permission_request(request)
+        wire = next(json.loads(row) for row in self.device.writes
+                    if json.loads(row).get("type") == "permission_request")
+        self.assertEqual(wire["category"], "running_tests")
+
+    def test_permission_notice_is_acknowledged_without_approval_response(self):
+        self.agent_capable = self.scope_display_capable = True
+        self.review_only_capable = self.categories_capable = self.permission_notice_capable = True
+        self.connect()
+        request = {"request_id": "p-notice123456789", "session_id": "cc-01234567890123456789",
+                   "agent": "CODEX", "operation": "Review required", "project": "sample",
+                   "review_only": True, "presentation_category": "running_tests", "expires_in_s": 15}
+        result = self.bridge.send_permission_notice(request)
+        wire = json.loads(self.device.writes[-1])
+        self.assertEqual(wire["type"], "permission_notice")
+        self.assertEqual(wire["category"], "running_tests")
+        self.assertEqual(wire["agent"], "CODEX")
+        self.assertEqual(result["result"], "NOTICE_ACKNOWLEDGED")
+        self.assertEqual(self.bridge.last_command_result, "CONFIRMED permission_notice")
+
+    def test_interactive_permission_request_precedes_queued_notice(self):
+        self.agent_capable = self.scope_display_capable = True
+        self.review_only_capable = self.categories_capable = self.permission_notice_capable = True
+        self.connect()
+        with self.bridge._usb_condition:
+            generation, event, _, _ = self.bridge._reserve_usb_slot_locked(
+                "set_state", "IDLE", 2, priority=10)
+        notice = {"request_id": "p-notice123456789", "session_id": "cc-01234567890123456789",
+                  "agent": "CODEX", "operation": "Review required", "project": "sample",
+                  "review_only": True, "presentation_category": "running_tests", "expires_in_s": 15}
+        approval = {"request_id": "p-approval1234567", "session_id": "cc-01234567890123456789",
+                    "agent": "CODEX", "operation": "mkdir -p tests", "project": "sample", "expires_in_s": 15}
+        errors = []
+        notice_thread = threading.Thread(target=lambda: self._capture(
+            errors, self.bridge.send_permission_notice, notice))
+        notice_thread.start()
+        self.assertTrue(self.wait_for(lambda: len(self.bridge._usb_waiters) == 1))
+        approval_thread = threading.Thread(target=lambda: self._capture(
+            errors, self.bridge.send_permission_request, approval))
+        approval_thread.start()
+        self.assertTrue(self.wait_for(lambda: len(self.bridge._usb_waiters) == 2))
+        with self.bridge._usb_condition:
+            self.assertEqual(self.bridge._usb_waiters[0][2], "permission_request")
+            self.bridge._release_usb_slot(generation, event)
+        approval_thread.join(2)
+        notice_thread.join(2)
+        self.assertFalse(errors, errors)
+        commands = [json.loads(row)["type"] for row in self.device.writes
+                    if json.loads(row)["type"] in ("permission_request", "permission_notice")]
+        self.assertEqual(commands, ["permission_request", "permission_notice"])
+
+    @staticmethod
+    def _capture(errors, function, request):
+        try:
+            function(request)
+        except Exception as exc:
+            errors.append(exc)
+
+    def test_old_firmware_receives_generic_review_without_category(self):
+        self.agent_capable = True
+        self.scope_display_capable = True
+        self.review_only_capable = True
+        self.connect()
+        request = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                   "agent": "CLAUDE_CODE", "operation": "Review required", "project": "sample",
+                   "review_only": True, "presentation_category": "running_tests", "expires_in_s": 30}
+        self.bridge.send_permission_request(request)
+        wire = next(json.loads(row) for row in self.device.writes
+                    if json.loads(row).get("type") == "permission_request")
+        self.assertNotIn("category", wire)
+
+    def test_review_only_is_not_sent_to_older_scope_display_firmware(self):
+        self.fake_firmware = "0.9.2-interactive-companion"
+        self.agent_capable = True
+        self.scope_display_capable = True
+        self.connect()
+        with self.assertRaisesRegex(RuntimeError, "permission_review_only"):
+            self.bridge.send_permission_request({"operation": "Review required",
+                                                 "project": "sample", "review_only": True})
+        self.assertFalse(self.bridge.request_pending)
+
+    def test_longest_supported_permission_frames_fit_firmware_rx_buffer(self):
+        self.fake_firmware = "0.9.3-interactive-companion"
+        self.agent_capable = True
+        self.scope_display_capable = True
+        self.review_only_capable = True
+        self.categories_capable = True
+        self.connect()
+        base = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                "agent": "CLAUDE_CODE", "project": "p" * 19, "expires_in_s": 40}
+        self.bridge.send_permission_request({**base, "operation": "mkdir -p " + "a" * 30})
+        self.assertLessEqual(len(self.device.writes[-1]), bridge.MAX_USB_LINE_BYTES)
+        self.bridge.send_permission_request({**base, "operation": "Review required", "review_only": True,
+                                             "presentation_category": "running_tests"})
+        self.assertLessEqual(len(self.device.writes[-1]), bridge.MAX_USB_LINE_BYTES)
 
     def test_reconnect_clears_previous_firmware_capabilities(self):
         self.agent_capable = True
@@ -212,19 +437,106 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(status["state"], "CONNECTED")
         self.assertTrue(self.device.is_open)
 
-    def test_only_one_state_request_can_be_pending(self):
+    def test_concurrent_state_commands_are_serialized(self):
         self.connect()
         self.device.ack_delay = .25
         result = []
         worker = threading.Thread(target=lambda: result.append(self.bridge.set_state("WORKING", 1)), daemon=True)
         worker.start()
         self.assertTrue(self.wait_for(lambda: self.bridge.status()["request_pending"]))
-        with self.assertRaisesRegex(RuntimeError, "already pending"):
-            self.bridge.set_state("THINKING", 1)
-        worker.join(timeout=1.5)
+        second_result = []
+        second = threading.Thread(target=lambda: second_result.append(
+            self.bridge.set_state("THINKING", 2)), daemon=True)
+        second.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_queue"] == ["set_state"]))
+        worker.join(timeout=2.0)
+        second.join(timeout=2.0)
         self.assertFalse(worker.is_alive())
-        self.assertEqual(self.bridge.status()["last_confirmed_state"], "WORKING")
-        self.assertEqual(len([json.loads(row)["type"] for row in self.device.writes if json.loads(row)["type"] == "set_state"]), 1)
+        self.assertFalse(second.is_alive())
+        self.assertEqual(result[0]["state"], "WORKING")
+        self.assertEqual(second_result[0]["state"], "THINKING")
+        self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
+        states = [json.loads(row)["state"] for row in self.device.writes
+                  if json.loads(row)["type"] == "set_state"]
+        self.assertEqual(states, ["WORKING", "THINKING"])
+
+    def test_waiting_user_ack_is_serialized_before_priority_permission_request(self):
+        self.agent_capable = True
+        self.connect()
+        self.device.ack_delay = .2
+        state_result, permission_result, deferred_state_result, errors = [], [], [], []
+
+        def capture(target, call):
+            try: target.append(call())
+            except Exception as exc: errors.append(exc)
+
+        state = threading.Thread(target=capture, args=(state_result, lambda: self.bridge.set_state(
+            "WAITING_USER", 2, lifecycle=True, agent="CLAUDE_CODE")), daemon=True)
+        state.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_active_command"] == "set_state"))
+
+        request = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                   "agent": "CLAUDE_CODE", "description": "mkdir -p tests", "expires_in_s": 5}
+        permission = threading.Thread(target=capture, args=(permission_result,
+                                    lambda: self.bridge.send_permission_request(request)), daemon=True)
+        permission.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_queue"] == ["permission_request"]))
+        self.assertEqual(self.bridge.status()["usb_active_command"], "set_state")
+        deferred_state = threading.Thread(target=capture, args=(deferred_state_result,
+                                         lambda: self.bridge.set_state("THINKING", 2, lifecycle=True,
+                                                                       agent="CLAUDE_CODE")), daemon=True)
+        deferred_state.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_queue"] ==
+                                      ["permission_request", "set_state"]))
+
+        state.join(timeout=2.0)
+        permission.join(timeout=2.0)
+        deferred_state.join(timeout=2.0)
+        self.assertFalse(state.is_alive())
+        self.assertFalse(permission.is_alive())
+        self.assertFalse(deferred_state.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(state_result[0]["result"], "CONFIRMED WAITING_USER")
+        self.assertEqual(permission_result[0]["result"], "ACKNOWLEDGED")
+        self.assertEqual(deferred_state_result[0]["result"], "CONFIRMED THINKING")
+        commands = [json.loads(row) for row in self.device.writes]
+        commands = [row for row in commands if row["type"] in ("set_state", "permission_request")]
+        self.assertEqual([row["type"] for row in commands],
+                         ["set_state", "permission_request", "set_state"])
+        self.assertEqual(commands[0]["state"], "WAITING_USER")
+        self.assertEqual(commands[1]["request_id"], request["request_id"])
+        self.assertEqual(commands[2]["state"], "THINKING")
+        self.assertTrue(any(row["category"] == "USB QUEUE" for row in self.bridge.logs))
+        self.assertEqual(self.bridge.status()["usb_queue_depth"], 0)
+
+    def test_permission_queue_expiry_is_bounded_and_reports_usb_busy(self):
+        self.agent_capable = True
+        self.connect()
+        self.device.respond = False
+        state_errors = []
+        state = threading.Thread(target=lambda: self._capture_error(
+            state_errors, lambda: self.bridge.set_state("WAITING_USER", 2, lifecycle=True)), daemon=True)
+        state.start()
+        self.assertTrue(self.wait_for(lambda: self.bridge.status()["usb_active_command"] == "set_state"))
+        request = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                   "agent": "CLAUDE_CODE", "description": "mkdir -p tests", "expires_in_s": 1}
+        started = time.monotonic()
+        with self.assertRaises(bridge.UsbBusyError):
+            self.bridge.send_permission_request(request)
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertTrue(any("USB_BUSY" in row["message"] and "set_state" in row["message"]
+                            for row in self.bridge.logs))
+        state.join(timeout=3.0)
+        self.assertFalse(state.is_alive())
+        self.assertEqual(len(state_errors), 1)
+        self.assertIsInstance(state_errors[0], TimeoutError)
+        self.assertEqual(len([row for row in self.device.writes
+                              if json.loads(row)["type"] == "permission_request"]), 0)
+
+    @staticmethod
+    def _capture_error(errors, call):
+        try: call()
+        except Exception as exc: errors.append(exc)
 
     def test_disconnect_cancels_pending_state_and_closes_port(self):
         self.connect()
@@ -441,6 +753,25 @@ class BridgeTests(unittest.TestCase):
             handler.headers["Host"] = "evil.example"
             self.assertFalse(handler._guard(app=False))
             self.assertEqual(handler.response_code, 403)
+
+    def test_running_backend_serves_m42_dashboard_and_permission_routes(self):
+        def invoke(path):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            handler.path = path
+            handler.headers = {"Host": "127.0.0.1:8765"}
+            handler.wfile = io.BytesIO()
+            handler._guard = lambda app=False: True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None
+            handler.end_headers = lambda: None
+            handler.do_GET()
+            return handler.response_code, handler.wfile.getvalue()
+
+        for path in ("/api/v1/status", "/api/v1/permission-demo"):
+            with self.subTest(path=path):
+                code, body = invoke(path)
+                self.assertEqual(code, 200)
+                self.assertTrue(body)
 
 
 if __name__ == "__main__": unittest.main()
