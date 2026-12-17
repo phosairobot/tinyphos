@@ -12,11 +12,12 @@ struct SerialProtocolMessage {
   char description[65];
   char operation[40];
   char project[20];
+  char category[24];
   char choice[25];
   uint16_t expiresInSeconds;
   int version;
   bool hasState,hasAgent,hasRequestId,hasSessionId,hasDescription,hasOperation,hasProject,hasChoice,hasExpires;
-  bool hasReviewOnly,reviewOnly;
+  bool hasReviewOnly,reviewOnly,hasCategory;
   bool descriptionTruncated;
 };
 

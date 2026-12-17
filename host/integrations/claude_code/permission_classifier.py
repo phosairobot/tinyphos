@@ -34,6 +34,91 @@ SUPPORTED_CLASSIFICATIONS = {value[0] for value in SAFE_BASH.values()} | {
 }
 REVIEW_OPERATION = "Review required"
 
+# These presentation labels are intentionally fixed and contain no request data.
+# They describe broad categories only and never grant joystick authorization.
+PRESENTATION_LABELS = {
+    "file_reading": "File reading",
+    "file_creation": "File creation",
+    "file_modification": "File modification",
+    "directory_creation": "Directory creation",
+    "running_tests": "Running tests",
+    "building_projects": "Building projects",
+    "installing_dependencies": "Installing dependencies",
+    "git_commit": "Git commit",
+    "git_push": "Git push",
+    "git_pull": "Git pull",
+    "network_requests": "Network requests",
+    "shell_commands": "Shell commands",
+    "other_operations": "Other operations",
+}
+
+
+def classify_presentation(payload, project_root=None):
+    """Classify only the broad presentation category; never authorizes an action."""
+    if not isinstance(payload, dict) or payload.get("hook_event_name") != "PermissionRequest":
+        return "other_operations"
+    tool, args = payload.get("tool_name"), payload.get("tool_input")
+    if not isinstance(args, dict):
+        return "other_operations"
+    if tool == "Read":
+        return "file_reading"
+    if tool == "Edit":
+        return "file_modification"
+    if tool == "Write":
+        # A write can create or overwrite. Distinguish only with a verified,
+        # project-local path; otherwise use the intentionally broad category.
+        raw = args.get("file_path")
+        try:
+            root = _resolve_project(project_root)
+            path = Path(raw).expanduser().resolve(strict=False)
+            if root is not None and path.is_relative_to(root):
+                return "file_modification" if path.exists() else "file_creation"
+        except (OSError, RuntimeError, TypeError, ValueError):
+            pass
+        return "other_operations"
+    if tool != "Bash" or set(args) - {"command", "description"}:
+        return "other_operations"
+    command = args.get("command")
+    if not isinstance(command, str) or not command or len(command) > 160:
+        return "other_operations"
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return "other_operations"
+    # Shell syntax makes the operation summary ambiguous. Never infer one half
+    # of a compound command from its first token.
+    if not tokens or any(re.search(r"[;&|<>`$]", token) for token in tokens):
+        return "other_operations"
+    executable = Path(tokens[0]).name.lower()
+    args_lower = [token.lower() for token in tokens[1:]]
+    if executable in {"mkdir"}:
+        return "directory_creation"
+    if executable == "git" and args_lower:
+        return {"commit": "git_commit", "push": "git_push", "pull": "git_pull"}.get(
+            args_lower[0], "shell_commands")
+    if executable in {"curl", "wget"}:
+        return "network_requests"
+    if ((executable in {"pytest", "tox", "nox"})
+            or (executable in {"python", "python3", "py"} and args_lower[:2] in
+                (["-m", "pytest"], ["-m", "unittest"]))
+            or (executable in {"npm", "pnpm", "yarn"} and "test" in args_lower)
+            or (executable == "cargo" and args_lower[:1] == ["test"])):
+        return "running_tests"
+    if ((executable == "cargo" and args_lower[:1] == ["build"])
+            or (executable in {"make", "cmake", "gradle", "mvn"})
+            or (executable in {"npm", "pnpm", "yarn"} and "build" in args_lower)):
+        return "building_projects"
+    if ((executable in {"pip", "pip3"} and args_lower[:1] == ["install"])
+            or (executable in {"python", "python3", "py"} and args_lower[:2] in
+                (["-m", "pip"], ["-m", "pip3"]) and "install" in args_lower)
+            or (executable in {"npm", "pnpm", "yarn", "brew"}
+                and any(token in {"install", "add"} for token in args_lower))):
+        return "installing_dependencies"
+    if executable in {"cat", "head", "tail", "less", "more"}:
+        return "file_reading"
+    # A recognized shell tool is still only a summary, never an authorization.
+    return "shell_commands"
+
 
 def _displayable(value, maximum):
     return (isinstance(value, str) and 1 <= len(value) <= maximum
@@ -138,8 +223,8 @@ def _mkdir_classification(command, cwd, root):
     return {"classification": "mkdir_directory", "operation": operation}
 
 
-def classify_permission(payload, project_root):
-    """Return allowlisted display metadata, or a detail-free review notification."""
+def _classify_authorization(payload, project_root):
+    """Return the pre-existing narrow authorization classification."""
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "PermissionRequest":
         return None
     root = _resolve_project(project_root)
@@ -178,6 +263,20 @@ def classify_permission(payload, project_root):
         if found is not None and _project_label(root) is not None:
             return {**found, "project": project, "review_only": False}
     return fallback
+
+
+def classify_permission(payload, project_root):
+    """Combine independent presentation metadata with unchanged authorization."""
+    authorization = _classify_authorization(payload, project_root)
+    if authorization is None:
+        return None
+    result = dict(authorization)
+    if result["review_only"]:
+        result["presentation_category"] = classify_presentation(payload, project_root)
+    else:
+        # Exact allowlisted scope continues to be displayed as-is.
+        result["presentation_category"] = None
+    return result
 
 
 def classification_is_supported(classification):

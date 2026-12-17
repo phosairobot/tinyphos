@@ -53,6 +53,7 @@ def normalize_request(payload, project_root):
         "lifecycle_session_id": lifecycle_session_alias(raw_session.strip()),
         "agent": "CLAUDE_CODE",
         "classification": classified["classification"],
+        "presentation_category": classified["presentation_category"],
         "project": classified["project"],
         "operation": label,
         "description": label,

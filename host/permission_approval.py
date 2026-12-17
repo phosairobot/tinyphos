@@ -8,7 +8,7 @@ import time
 from collections import deque
 
 from integrations.claude_code.permission_classifier import (
-    classification_is_supported, operation_matches_classification,
+    PRESENTATION_LABELS, classification_is_supported, operation_matches_classification,
 )
 
 
@@ -110,6 +110,8 @@ class PermissionApprovalManager:
 
         started = time.monotonic()
         pending = dict(request)
+        if pending.get("review_only") and not pending.get("presentation_category"):
+            pending["presentation_category"] = "other_operations"
         pending.update({"started_at": time.strftime("%H:%M:%S"),
                         "deadline": started + self._timeout_seconds,
                         "_started_monotonic": started,
@@ -135,6 +137,8 @@ class PermissionApprovalManager:
             if pending.get("review_only"):
                 device_request["review_only"] = True
             device_request["expires_in_s"] = self._timeout_seconds
+            if pending.get("review_only"):
+                device_request["presentation_category"] = pending["presentation_category"]
             self._send_request(device_request)
         except Exception as exc:
             outcome = getattr(exc, "outcome", None)
@@ -194,6 +198,9 @@ class PermissionApprovalManager:
                 and type(request.get("review_only", False)) is bool
                 and ((request.get("classification") == "review_only")
                      == request.get("review_only", False))
+                and ((not request.get("review_only") and request.get("presentation_category") is None)
+                     or (request.get("review_only") and (request.get("presentation_category") is None
+                         or request.get("presentation_category") in PRESENTATION_LABELS)))
                 and request.get("description") == request.get("operation")
                 and isinstance(request.get("project"), str)
                 and re.fullmatch(r"[A-Za-z0-9_.-]{1,19}", request["project"]) is not None

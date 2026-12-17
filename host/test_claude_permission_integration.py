@@ -62,10 +62,11 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
             device.ser = usb
             device.port = "MOCK-USB"
             device.state = "CONNECTED"
-            device.firmware = "0.9.2-interactive-companion"
+            device.firmware = "0.9.4-informative-permissions"
             device.permission_ui_supported = True
             device.permission_scope_display_supported = True
             device.permission_review_only_supported = True
+            device.permission_categories_supported = True
             device.generation = 1
             device.timeout_seconds = 2
             device._reader_stop = threading.Event()
@@ -155,6 +156,7 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                                        if json.loads(wire).get("type") == "permission_request")
                     self.assertTrue(review_wire["review_only"])
                     self.assertEqual(review_wire["operation"], "Review required")
+                    self.assertEqual(review_wire["category"], "file_creation")
                     self.assertEqual(review_wire["project"], "sample")
                     self.assertNotIn("private test contents", json.dumps(review_wire))
                     response = {"v": 1, "id": "perm-" + review_request["request_id"],

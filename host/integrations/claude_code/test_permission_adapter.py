@@ -6,6 +6,7 @@ from pathlib import Path
 from integrations.claude_code.permission_adapter import (
     decision_output, lifecycle_session_alias, normalize_cancel, normalize_request,
 )
+from integrations.claude_code.permission_classifier import PRESENTATION_LABELS, classify_presentation
 
 
 class PermissionAdapterTests(unittest.TestCase):
@@ -55,6 +56,8 @@ class PermissionAdapterTests(unittest.TestCase):
             self.assertTrue(request["review_only"])
             self.assertEqual(request["classification"], "review_only")
             self.assertEqual(request["operation"], "Review required")
+            self.assertIn(request["presentation_category"], {
+                "other_operations", "shell_commands", "file_creation"})
             self.assertNotIn("tool_input", request)
         self.assertIsNone(normalize_request({**self.fixture, "cwd": "/tmp"}, self.project))
         self.assertIsNone(normalize_request([], self.project))
@@ -68,6 +71,59 @@ class PermissionAdapterTests(unittest.TestCase):
             self.assertEqual(request["classification"], "mkdir_directory")
             self.assertEqual(request["operation"], command)
             self.assertEqual(request["project"], self.project.name)
+            self.assertIsNone(request["presentation_category"])
+
+    def test_presentation_categories_are_fixed_conservative_and_independent(self):
+        cases = {
+            "Read": ({"file_path": str(self.project / "private-token.txt")}, "file_reading"),
+            "Edit": ({"file_path": str(self.project / "secret.py")}, "file_modification"),
+            "Write": ({"file_path": str(self.project / "new.py"), "content": "API_KEY=private"}, "file_creation"),
+            "Bash": ({"command": "python -m pytest -q"}, "running_tests"),
+        }
+        for tool, (tool_input, expected) in cases.items():
+            payload = {**self.fixture, "tool_name": tool, "tool_input": tool_input}
+            self.assertEqual(classify_presentation(payload, self.project), expected)
+            request = normalize_request(payload, self.project)
+            self.assertTrue(request["review_only"])
+            self.assertEqual(request["operation"], "Review required")
+            encoded = json.dumps(request).lower()
+            self.assertNotIn("private-token.txt", encoded)
+            self.assertNotIn("secret.py", json.dumps(request))
+            self.assertNotIn("api_key", encoded)
+            self.assertNotIn("content", request)
+
+        commands = {
+            "mkdir -p tmp": "directory_creation",
+            "npm test": "running_tests",
+            "cargo build": "building_projects",
+            "python -m pip install requests": "installing_dependencies",
+            "git commit -m private-message": "git_commit",
+            "git push origin main": "git_push",
+            "git pull origin main": "git_pull",
+            "curl https://example.invalid/path?token=hidden": "network_requests",
+            "python deploy --token hidden": "shell_commands",
+            "unknown && git push": "other_operations",
+        }
+        for command, expected in commands.items():
+            category = classify_presentation({**self.fixture, "tool_input": {"command": command}}, self.project)
+            self.assertEqual(category, expected, command)
+            self.assertIn(category, PRESENTATION_LABELS)
+
+    def test_presentation_categories_do_not_expand_joystick_authorization(self):
+        for command, expected_category in (
+            ("pytest -q", "running_tests"),
+            ("cargo build", "building_projects"),
+            ("pip install package", "installing_dependencies"),
+            ("git commit -m change", "git_commit"),
+            ("git push origin main", "git_push"),
+            ("git pull origin main", "git_pull"),
+            ("curl https://example.invalid", "network_requests"),
+        ):
+            request = normalize_request({**self.fixture, "tool_input": {"command": command}}, self.project)
+            self.assertTrue(request["review_only"], command)
+            self.assertEqual(request["classification"], "review_only")
+            self.assertEqual(request["presentation_category"], expected_category)
+            self.assertEqual(request["operation"], "Review required")
 
     def test_directory_creation_classifier_rejects_escape_existing_or_ambiguous_paths(self):
         outside = self.project.parent / (self.project.name + "-outside")

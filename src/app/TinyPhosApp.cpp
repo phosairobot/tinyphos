@@ -74,8 +74,9 @@ bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
   const char* operation=message.hasOperation?message.operation:(message.hasDescription?message.description:"Review on Computer");
   const char* project=message.hasProject?message.project:"Control Center";
   const bool reviewOnly=message.hasReviewOnly && message.reviewOnly;
-  if (reviewOnly && (!message.hasOperation || !message.hasProject ||
-                     strcmp(operation,"Review required"))) return false;
+  const char* category=message.hasCategory?PermissionScreen::categoryLabel(message.category):nullptr;
+  if (reviewOnly && (!message.hasOperation || !message.hasProject || strcmp(operation,"Review required"))) return false;
+  if (message.hasCategory && (!reviewOnly || !category)) return false;
   if (!*operation || !*project || strlen(operation)>39 || strlen(project)>19) return false;
   for (const unsigned char* p=reinterpret_cast<const unsigned char*>(operation);*p;p++)
     if (*p<32 || *p>=127) return false;
@@ -86,6 +87,8 @@ bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
   strncpy(permissionDescription_,message.hasDescription?message.description:operation,sizeof(permissionDescription_)-1);
   strncpy(permissionOperation_,operation,sizeof(permissionOperation_)-1);
   strncpy(permissionProject_,project,sizeof(permissionProject_)-1);
+  if (category) strncpy(permissionCategory_,category,sizeof(permissionCategory_)-1);
+  else permissionCategory_[0]='\0';
   permissionAgent_=agent;
   permissionReviewOnly_=reviewOnly;
   permissionSelected_=reviewOnly?0:2; // Review is the only choice for undisplayable operations.
@@ -102,7 +105,7 @@ void TinyPhosApp::closePermission(bool sendCancel) {
   if (sendCancel) transport_.sendPermissionCancel(permissionRequestId_,permissionSessionId_);
   displayMode_=DisplayMode::Normal;
   permissionRequestId_[0]=permissionSessionId_[0]=permissionDescription_[0]='\0';
-  permissionOperation_[0]=permissionProject_[0]='\0';
+  permissionOperation_[0]=permissionProject_[0]=permissionCategory_[0]='\0';
   permissionReviewOnly_=false;
   eyes_.clearAndInvalidate();
   eyes_.update(millis());
@@ -112,7 +115,8 @@ void TinyPhosApp::closePermission(bool sendCancel) {
 }
 
 void TinyPhosApp::drawPermissionScreen() {
-  PermissionScreen::draw(display_,permissionAgent_,permissionProject_,permissionOperation_,permissionSelected_,permissionReviewOnly_);
+  PermissionScreen::draw(display_,permissionAgent_,permissionProject_,permissionOperation_,permissionSelected_,permissionReviewOnly_,
+                         permissionCategory_[0]?permissionCategory_:nullptr);
 }
 
 bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent) {

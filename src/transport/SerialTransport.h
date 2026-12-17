@@ -27,7 +27,7 @@ class SerialTransport {
   uint32_t handshakeCount() const { return handshakeCount_; }
   uint32_t timeoutCount() const { return timeoutCount_; }
  private:
-  static constexpr size_t RxCapacity=256;
+  static constexpr size_t RxCapacity=320;
   static constexpr size_t TxCapacity=4;
   static constexpr size_t TxMessageCapacity=448;
   static constexpr size_t RxBudgetPerUpdate=64;

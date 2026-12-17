@@ -25,6 +25,7 @@ class FakeSerial:
         self.agent_capable = agent_capable
         self.scope_display = scope_display
         self.review_only = False
+        self.categories = False
         self.firmware = firmware or ("0.9.0-agent-display" if agent_capable else "0.5.0-lifecycle")
         self.rx = queue.Queue()
         self.writes = []
@@ -44,6 +45,8 @@ class FakeSerial:
                     reply["capabilities"].append("permission_scope_display")
                 if self.review_only:
                     reply["capabilities"].append("permission_review_only")
+                if self.categories:
+                    reply["capabilities"].append("permission_categories")
             if request["type"] == "permission_request":
                 reply["permission_request"] = True
             if request["type"] == "permission_cancel":
@@ -95,6 +98,7 @@ class BridgeTests(unittest.TestCase):
                                  scope_display=getattr(self, "scope_display_capable", False),
                                  firmware=getattr(self, "fake_firmware", None))
         self.device.review_only = getattr(self, "review_only_capable", False)
+        self.device.categories = getattr(self, "categories_capable", False)
         return self.device
 
     def tearDown(self):
@@ -269,6 +273,34 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(wire["review_only"])
         self.assertEqual(wire["operation"], "Review required")
 
+    def test_presentation_category_is_sent_only_after_capability_negotiation(self):
+        self.agent_capable = True
+        self.scope_display_capable = True
+        self.review_only_capable = True
+        self.categories_capable = True
+        self.connect()
+        self.assertTrue(self.bridge.permission_categories_supported)
+        request = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                   "agent": "CLAUDE_CODE", "operation": "Review required", "project": "sample",
+                   "review_only": True, "presentation_category": "running_tests", "expires_in_s": 30}
+        self.bridge.send_permission_request(request)
+        wire = next(json.loads(row) for row in self.device.writes
+                    if json.loads(row).get("type") == "permission_request")
+        self.assertEqual(wire["category"], "running_tests")
+
+    def test_old_firmware_receives_generic_review_without_category(self):
+        self.agent_capable = True
+        self.scope_display_capable = True
+        self.review_only_capable = True
+        self.connect()
+        request = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
+                   "agent": "CLAUDE_CODE", "operation": "Review required", "project": "sample",
+                   "review_only": True, "presentation_category": "running_tests", "expires_in_s": 30}
+        self.bridge.send_permission_request(request)
+        wire = next(json.loads(row) for row in self.device.writes
+                    if json.loads(row).get("type") == "permission_request")
+        self.assertNotIn("category", wire)
+
     def test_review_only_is_not_sent_to_older_scope_display_firmware(self):
         self.fake_firmware = "0.9.2-interactive-companion"
         self.agent_capable = True
@@ -284,13 +316,15 @@ class BridgeTests(unittest.TestCase):
         self.agent_capable = True
         self.scope_display_capable = True
         self.review_only_capable = True
+        self.categories_capable = True
         self.connect()
         base = {"request_id": "p-0123456789abcde", "session_id": "cc-01234567890123456789",
                 "agent": "CLAUDE_CODE", "project": "p" * 19, "expires_in_s": 40}
         self.bridge.send_permission_request({**base, "operation": "mkdir -p " + "a" * 30})
-        self.assertLessEqual(len(self.device.writes[-1]), 255)
-        self.bridge.send_permission_request({**base, "operation": "Review required", "review_only": True})
-        self.assertLessEqual(len(self.device.writes[-1]), 255)
+        self.assertLessEqual(len(self.device.writes[-1]), bridge.MAX_USB_LINE_BYTES)
+        self.bridge.send_permission_request({**base, "operation": "Review required", "review_only": True,
+                                             "presentation_category": "running_tests"})
+        self.assertLessEqual(len(self.device.writes[-1]), bridge.MAX_USB_LINE_BYTES)
 
     def test_reconnect_clears_previous_firmware_capabilities(self):
         self.agent_capable = True

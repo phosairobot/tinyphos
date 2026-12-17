@@ -7,7 +7,7 @@
 #include <iostream>
 
 TestSerial Serial;
-struct Context { AgentStateMachine machine; AgentIdentity identity=AgentIdentity::TinyPhos; unsigned calls=0; unsigned permissionCalls=0; bool permissionActive=false; char request[25]{},session[25]{}; };
+struct Context { AgentStateMachine machine; AgentIdentity identity=AgentIdentity::TinyPhos; unsigned calls=0; unsigned permissionCalls=0; bool permissionActive=false; char request[25]{},session[25]{},category[24]{}; };
 bool handleState(AgentState state,AgentIdentity identity,void* context) {
   Context* value=static_cast<Context*>(context);
   value->machine.setState(state);
@@ -26,6 +26,8 @@ bool handlePermission(const SerialProtocolMessage& message,void* context) {
   value->permissionActive=true; ++value->permissionCalls;
   strncpy(value->request,message.requestId,sizeof(value->request)-1);
   strncpy(value->session,message.sessionId,sizeof(value->session)-1);
+  if (message.hasCategory) strncpy(value->category,message.category,sizeof(value->category)-1);
+  else value->category[0]='\0';
   return true;
 }
 
@@ -38,7 +40,7 @@ int main() {
   Serial.feed("{\"v\":1,\"id\":\"h1\",\"type\":\"hello\"}\n");
   transport.update(1);
   const std::string expectedHelloAck=std::string("{\"v\":1,\"id\":\"h1\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"")+
-    AppConfig::FirmwareVersion+"\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\"]}\n";
+    AppConfig::FirmwareVersion+"\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\",\"permission_categories\"]}\n";
   assert(Serial.output==expectedHelloAck); // Full production parse -> queueAck -> TX queue -> USB flush path.
   Serial.clearOutput();
 
@@ -76,12 +78,13 @@ int main() {
   assert(Serial.output.find("\"code\":\"INVALID_AGENT\"")!=std::string::npos);
   Serial.clearOutput();
 
-  const char* permission="{\"v\":1,\"id\":\"p1\",\"type\":\"permission_request\",\"request_id\":\"req1\",\"session_id\":\"sess1\",\"agent\":\"CODEX\",\"description\":\"Simulated permission\",\"expires_in_s\":45}\n";
-  Serial.feed(permission); transport.update(12); transport.update(13); transport.update(14);
+  const char* permission="{\"v\":1,\"id\":\"p1\",\"type\":\"permission_request\",\"request_id\":\"req1\",\"session_id\":\"sess1\",\"agent\":\"CLAUDE_CODE\",\"operation\":\"Review required\",\"project\":\"sample\",\"review_only\":true,\"category\":\"git_pull\",\"expires_in_s\":45}\n";
+  Serial.feed(permission); for (uint32_t now=12;now<20;now++) transport.update(now);
   assert(context.permissionActive && context.permissionCalls==1);
+  assert(std::strcmp(context.category,"git_pull")==0);
   assert(Serial.output.find("\"id\":\"p1\",\"type\":\"ack\",\"permission_request\":true")!=std::string::npos);
   Serial.clearOutput();
-  Serial.feed(permission); transport.update(15); transport.update(16); transport.update(17); // Duplicate USB transaction does not reopen the prompt.
+  Serial.feed(permission); for (uint32_t now=20;now<28;now++) transport.update(now); // Duplicate USB transaction does not reopen the prompt.
   assert(context.permissionCalls==1 && Serial.output.find("\"duplicate\":true")!=std::string::npos);
   Serial.clearOutput();
   assert(transport.sendPermissionResponse("req1","sess1","review_on_computer"));
@@ -99,6 +102,16 @@ int main() {
   Serial.feed("{\"v\":1,\"id\":\"c1\",\"type\":\"permission_cancel\",\"request_id\":\"req1\",\"session_id\":\"sess1\"}\n");
   transport.update(22); transport.update(23);
   assert(!context.permissionActive && Serial.output.find("\"permission_cancel\":true")!=std::string::npos);
+  Serial.clearOutput();
+  Serial.feed("{\"v\":1,\"id\":\"old1\",\"type\":\"permission_request\",\"request_id\":\"req2\",\"session_id\":\"sess1\",\"agent\":\"CODEX\",\"description\":\"Legacy permission\",\"expires_in_s\":45}\n");
+  for (uint32_t now=24;now<28;now++) transport.update(now);
+  assert(context.permissionActive && context.permissionCalls==2);
+  assert(context.category[0]=='\0'); // Older hosts omit categories and keep the generic review surface.
+  assert(Serial.output.find("\"permission_request\":true")!=std::string::npos);
+  Serial.clearOutput();
+  Serial.feed("{\"v\":1,\"id\":\"c2\",\"type\":\"permission_cancel\",\"request_id\":\"req2\",\"session_id\":\"sess1\"}\n");
+  transport.update(28); transport.update(29);
+  assert(!context.permissionActive);
   Serial.clearOutput();
   assert(!transport.sendPermissionResponse("bad id","sess1","allow_once"));
 

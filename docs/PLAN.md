@@ -39,11 +39,23 @@
 - [x] Add classifier, installer migration, review-only security, HTTP-to-mocked-USB, protocol parser, and firmware screen regression tests.
 - [ ] Run a normal live Claude Code CLI task in a disposable project without custom ask rules, and verify joystick confirmation, denial, timeout, native fallback, and physical display behavior.
 - [x] Recover the Wio after an earlier failed SAM-BA attempt and verify that it now reports firmware 0.9.2 with `permission_scope_display`.
-- [ ] Flash and verify firmware 0.9.3, which adds `permission_review_only`, then validate physical review-only behavior before the live development task.
+- [ ] Physically validate review-only behavior on firmware 0.9.4, which includes `permission_review_only` and the negotiated operation-category display.
 
 The permission display uses mutually exclusive NORMAL/PERMISSION modes. Eye rendering pauses while animation, blink, motion, audio, buttons, and USB processing continue; selection changes redraw only the affected rows.
 
-Firmware `0.9.1-interactive-companion` and host `0.11.0-interactive-companion` are the M4.2 baseline. M4.2's dashboard simulator remains display-only; M4.3 and M4.3b add a separate opt-in Claude Code hook. This M4.3b extension proposes firmware `0.9.3-interactive-companion` and host `0.12.2-review-notices`.
+Firmware `0.9.1-interactive-companion` and host `0.11.0-interactive-companion` are the M4.2 baseline. M4.2's dashboard simulator remains display-only; M4.3 and M4.3b add a separate opt-in Claude Code hook. M4.3d proposes firmware `0.9.4-informative-permissions` and host `0.12.4-informative-permissions`.
+
+### M4.3d — Informative permission requests (implemented; physical validation pending)
+
+- [x] Keep the existing joystick authorization allowlist unchanged and classify review-only presentation independently.
+- [x] Add conservative fixed categories for file, directory, test/build, dependency, Git, network, shell, and other operations without forwarding commands, arguments, or paths.
+- [x] Negotiate the `permission_categories` capability; older firmware and hosts retain the generic review screen.
+- [x] Display the agent, project, permission notice, category summary, and Review on Computer using the production permission renderer.
+- [x] Add classifier, privacy, protocol, display, and capability-negotiation regression tests and category previews.
+- [x] Compile firmware `0.9.4-informative-permissions` with PlatformIO and run firmware host-side C++ tests.
+- [ ] Upload and physically validate the permission category display; live agent tests remain for the project owner.
+
+Presentation categories are informational summaries only and never alter which requests can receive joystick authorization.
 
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 

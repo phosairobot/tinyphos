@@ -10,6 +10,15 @@ uint32_t testToneCalls=0,testNoToneCalls=0;
 TestSerial Serial;
 
 int main() {
+  const char* categoryIds[]={"file_reading","file_creation","file_modification","directory_creation",
+    "running_tests","building_projects","installing_dependencies","git_commit","git_push","git_pull",
+    "network_requests","shell_commands","other_operations"};
+  const char* categoryNames[]={"File reading","File creation","File modification","Directory creation",
+    "Running tests","Building projects","Installing dependencies","Git commit","Git push","Git pull",
+    "Network requests","Shell commands","Other operations"};
+  for (unsigned index=0;index<sizeof(categoryIds)/sizeof(categoryIds[0]);++index)
+    assert(std::strcmp(PermissionScreen::categoryLabel(categoryIds[index]),categoryNames[index])==0);
+  assert(PermissionScreen::categoryLabel("untrusted text") == nullptr);
   TFT_eSPI display;
   display.fillScreen(TFT_BLACK); // The app clears once when entering PERMISSION mode.
   PermissionScreen::draw(display,AgentIdentity::ClaudeCode,"tinyphos","Read: src/main.py",2);
@@ -33,9 +42,14 @@ int main() {
   assert(display.roundRectFills==initialRowFills+2);
 
   TFT_eSPI review;
-  PermissionScreen::draw(review,AgentIdentity::ClaudeCode,"sample","Review required",0,true);
-  assert(review.strings==4); // Agent, project, safety summary, and Review on Computer only.
-  assert(std::strcmp(review.drawnText[3],"Review on Computer")==0);
+  PermissionScreen::draw(review,AgentIdentity::ClaudeCode,"sample","Review required",0,true,"Running tests");
+  assert(review.strings==6); // Agent, project, permission notice, category heading/value, and review action.
+  assert(std::strcmp(review.drawnText[0],"CLAUDE CODE")==0);
+  assert(std::strcmp(review.drawnText[1],"Project: sample")==0);
+  assert(std::strcmp(review.drawnText[2],"Permission required")==0);
+  assert(std::strcmp(review.drawnText[3],"Operation category")==0);
+  assert(std::strcmp(review.drawnText[4],"Running tests")==0);
+  assert(std::strcmp(review.drawnText[5],"Review on Computer")==0);
   const uint32_t reviewStrings=review.strings;
   PermissionScreen::drawSelection(review,0,1,1);
   assert(review.strings==reviewStrings);

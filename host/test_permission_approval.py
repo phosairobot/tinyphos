@@ -33,6 +33,7 @@ class PermissionApprovalTests(unittest.TestCase):
                 "lifecycle_session_id": "cc-012345678901234567890123",
                 "agent": "CLAUDE_CODE", "description": "git status --short",
                 "classification": "git_status_short", "operation": "git status --short",
+                "presentation_category": None,
                 "project": Path(self.root).name,
                 "expires_in_s": 40, "project_root": self.root}
 
@@ -145,7 +146,8 @@ class PermissionApprovalTests(unittest.TestCase):
     def test_review_only_request_ignores_allow_and_deny_then_abstains_on_review(self):
         request = self.request()
         request.update(classification="review_only", operation="Review required",
-                       description="Review required", review_only=True)
+                       description="Review required", review_only=True,
+                       presentation_category="other_operations")
         result = []
         thread = threading.Thread(target=lambda: result.append(self.manager.process(request)))
         thread.start()
@@ -172,7 +174,8 @@ class PermissionApprovalTests(unittest.TestCase):
     def test_review_only_fails_open_when_firmware_lacks_dedicated_ui_capability(self):
         request = self.request()
         request.update(classification="review_only", operation="Review required",
-                       description="Review required", review_only=True)
+                       description="Review required", review_only=True,
+                       presentation_category="other_operations")
         manager = PermissionApprovalManager(
             self.send_request, self.send_cancel, lambda: self.connected,
             lambda: self.capable, self.preference_path,
