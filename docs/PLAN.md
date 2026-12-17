@@ -57,6 +57,19 @@ Firmware `0.9.1-interactive-companion` and host `0.11.0-interactive-companion` a
 
 Presentation categories are informational summaries only and never alter which requests can receive joystick authorization.
 
+### M4.4 — Codex interactive approval (implemented; native/hardware validation pending)
+
+- [x] Add a dedicated Codex `PermissionRequest` adapter using the documented native JSON input/output contract; keep lifecycle event observation in its existing adapter.
+- [x] Reuse the shared presentation and authorization classifiers and the single permission manager/USB request slot. The existing authorization allowlist is unchanged.
+- [x] Add optional, disabled-by-default Codex project hooks for `PermissionRequest`, `Interrupt`, and `SessionEnd`; preserve other `hooks.json` entries and Codex trust decisions.
+- [x] Add independent Codex enablement/status in Control Center and project install, verification, and uninstall in Setup.
+- [x] Codex may return only an explicit correlated Allow Once or Deny; Review, unsupported input, concurrent requests, timeout, cancellation, disconnect, or bridge failure abstains to the normal Codex prompt.
+- [x] Add native-fixture, privacy, installer, concurrent-agent, and HTTP-to-mocked-USB tests.
+- [ ] Validate a trusted project hook in a live Codex CLI session and physically confirm Wio Allow Once, Deny, Review, timeout, interruption, and native fallback. Codex IDE/Desktop delivery is not validated separately.
+
+Codex hook support has been checked against the installed CLI 0.177.4, where `hooks` is stable. Project hook trust must still be reviewed by the user in Codex; tinyPhos never bypasses that trust step.
+Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware remains `0.9.4-informative-permissions` and is unchanged.
+
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 
 - [x] Support MANUAL, CLAUDE CODE, CODEX and AUTO modes through one host bridge and one USB connection.

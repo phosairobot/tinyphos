@@ -205,6 +205,52 @@ class PermissionApprovalTests(unittest.TestCase):
                            claude_permission_projects=[])
         self.assertEqual(self.manager.process(self.request())["outcome"], "PROJECT_NOT_INSTALLED")
 
+    def test_codex_is_independently_disabled_and_shares_single_pending_device_request(self):
+        from integrations.codex.permission_adapter import normalize_request
+        native = {"hook_event_name": "PermissionRequest", "session_id": "codex-session",
+                  "cwd": self.root, "tool_name": "Bash",
+                  "tool_input": {"command": "mkdir -p tests"}}
+        codex = normalize_request(native, self.root)
+        self.assertEqual(self.manager.process(codex)["outcome"], "DISABLED")
+        update_preferences(self.preference_path, codex_interactive_approval_enabled=True,
+                           codex_permission_projects=[self.root])
+        self.assertTrue(self.manager.status()["enabled"])
+        self.assertTrue(self.manager.status("codex")["enabled"])
+        result = []
+        thread = threading.Thread(target=lambda: result.append(self.manager.process(codex)))
+        thread.start()
+        deadline = time.monotonic() + 1
+        while not self.manager.status("codex")["pending"] and time.monotonic() < deadline:
+            time.sleep(.001)
+        self.assertTrue(self.manager.status("codex")["pending"])
+        self.assertFalse(self.manager.status()["pending"])
+        self.assertEqual(self.sent[-1]["agent"], "CODEX")
+        self.assertTrue(self.manager.handle_device_message({
+            "type": "permission_response", "request_id": codex["request_id"],
+            "session_id": codex["session_id"], "choice": "allow_once"}))
+        thread.join(1)
+        self.assertEqual(result[0]["decision"], "ALLOW_ONCE")
+
+    def test_concurrent_claude_and_codex_share_one_physical_request_without_cross_decision(self):
+        from integrations.codex.permission_adapter import normalize_request
+        update_preferences(self.preference_path, codex_interactive_approval_enabled=True,
+                           codex_permission_projects=[self.root])
+        claude = self.request()
+        codex = normalize_request({"hook_event_name": "PermissionRequest", "session_id": "cx-session",
+            "cwd": self.root, "tool_name": "Bash", "tool_input": {"command": "mkdir -p tests"}}, self.root)
+        output = []
+        thread = threading.Thread(target=lambda: output.append(self.manager.process(claude)))
+        thread.start()
+        while not self.manager.status()["pending"]:
+            time.sleep(.001)
+        self.assertEqual(self.manager.process(codex)["outcome"], "BUSY")
+        self.assertTrue(self.manager.status()["pending"])
+        self.assertFalse(self.manager.status("codex")["pending"])
+        self.manager.handle_device_message({"type": "permission_response", "request_id": claude["request_id"],
+            "session_id": claude["session_id"], "choice": "deny"})
+        thread.join(1)
+        self.assertEqual(output[0]["decision"], "DENY")
+
 
 if __name__ == "__main__":
     unittest.main()

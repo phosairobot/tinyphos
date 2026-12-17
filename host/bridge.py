@@ -34,7 +34,7 @@ DEFAULT_TIMEOUT = 30
 SETTLE_SECONDS = 2.0
 MAX_USB_WAITERS = 8
 VALID_STATES = {"OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"}
-HOST_VERSION = "0.12.4-informative-permissions"
+HOST_VERSION = "0.13.0-codex-interactive-approval"
 PERMISSION_CATEGORIES = {
     "file_reading", "file_creation", "file_modification", "directory_creation",
     "running_tests", "building_projects", "installing_dependencies", "git_commit",
@@ -812,15 +812,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "service": "tinyPhos", "pid": os.getpid(),
                              "host_version": HOST_VERSION,
                              "bridge_path": str(Path(__file__).resolve()),
-                             "diagnostic_schema": 8})
+                             "diagnostic_schema": 9})
         elif self.path == "/api/v1/session": self._json(200, {"token": bridge.token})
         elif self.path == "/api/v1/devices": self._json(200, {"devices": bridge.ports()})
         elif self.path == "/api/v1/status":
             status = bridge.status()
             status["claude_interactive_approval"] = permission_approval.status()
+            status["codex_interactive_approval"] = permission_approval.status("codex")
             self._json(200, status)
         elif self.path == "/api/v1/claude-permission":
             self._json(200, permission_approval.status())
+        elif self.path == "/api/v1/codex-permission":
+            self._json(200, permission_approval.status("codex"))
         elif self.path == "/api/v1/permission-demo": self._json(200, permission_demo.status())
         else: self._json(404, {"error": "not found"})
 
@@ -862,18 +865,23 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("invalid permission demo action")
                 self._json(200, result)
                 return
-            if self.path == "/api/v1/claude-interactive-approval":
+            if self.path in ("/api/v1/claude-interactive-approval", "/api/v1/codex-interactive-approval"):
                 if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
                     raise ValueError("exactly one boolean field, enabled, is required")
-                self._json(200, permission_approval.set_enabled(body["enabled"]))
+                source = "codex" if self.path.endswith("codex-interactive-approval") else "claude-code"
+                self._json(200, permission_approval.set_enabled(body["enabled"], source))
                 return
-            if self.path == "/api/v1/claude-permission":
+            if self.path in ("/api/v1/claude-permission", "/api/v1/codex-permission"):
+                source = "codex" if self.path.endswith("codex-permission") else "claude-code"
                 expected = {"source", "request_id", "session_id", "lifecycle_session_id",
                             "agent", "classification", "project", "operation", "description",
                             "expires_in_s", "project_root"}
                 if set(body) not in (expected, expected | {"review_only"},
                                      expected | {"presentation_category"},
                                      expected | {"review_only", "presentation_category"}):
+                    self._json(200, {"decision": None, "outcome": "INVALID_REQUEST"})
+                    return
+                if body.get("source") != source:
                     self._json(200, {"decision": None, "outcome": "INVALID_REQUEST"})
                     return
                 try:
@@ -887,7 +895,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = permission_approval.process(body)
                 self._json(200, result)
                 return
-            if self.path == "/api/v1/claude-permission/cancel":
+            if self.path in ("/api/v1/claude-permission/cancel", "/api/v1/codex-permission/cancel"):
+                source = "codex" if self.path.endswith("codex-permission/cancel") else "claude-code"
                 if set(body) != {"event", "session_id", "project_root"}:
                     self._json(200, {"cancelled": False})
                     return
@@ -897,8 +906,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     project = Path(body["project_root"]).expanduser().resolve(strict=True)
                     session = body["session_id"]
-                    if (not project.is_dir() or not permission_approval.project_installed(str(project))
-                            or not isinstance(session, str) or not session.startswith("cc-")
+                    prefix = "cx-" if source == "codex" else "cc-"
+                    if (not project.is_dir() or not permission_approval.project_installed(str(project), source)
+                            or not isinstance(session, str) or not session.startswith(prefix)
                             or len(session) > 32):
                         raise ValueError("untrusted cancellation")
                 except (OSError, RuntimeError, TypeError, ValueError):

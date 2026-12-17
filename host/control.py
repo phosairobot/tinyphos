@@ -23,8 +23,8 @@ CONTROL_LOCK = HOST_DIR / ".control.lock"
 LOG_FILE = HOST_DIR / "bridge.log"
 VENV = HOST_DIR / ".venv"
 CORE = ROOT / ".pio-core"
-HOST_VERSION = "0.12.4-informative-permissions"
-DIAGNOSTIC_SCHEMA = 8
+HOST_VERSION = "0.13.0-codex-interactive-approval"
+DIAGNOSTIC_SCHEMA = 9
 
 
 def python_in_venv():
@@ -360,6 +360,18 @@ def main():
         py = ensure_venv()
         installer = HOST_DIR / "integrations" / "codex" / "install_hooks.py"
         return subprocess.call([str(py), str(installer), *args], cwd=ROOT)
+    if action in ("install-codex-permission-project", "uninstall-codex-permission-project",
+                  "verify-codex-permission-project"):
+        project = next((arg for arg in sys.argv[2:] if arg != "--yes"), "")
+        if not project or not Path(project).expanduser().is_dir():
+            print("Project path must be an existing directory.", file=sys.stderr)
+            return 2
+        project = str(Path(project).expanduser().resolve())
+        operation = ("install" if action.startswith("install") else
+                     "uninstall" if action.startswith("uninstall") else "verify")
+        py = ensure_venv()
+        installer = HOST_DIR / "integrations" / "codex" / "permission_install.py"
+        return subprocess.call([str(py), str(installer), operation, "--project", project], cwd=ROOT)
     if action == "test-claude":
         py = ensure_venv()
         return subprocess.call([str(py), "-m", "unittest", "discover", "-s", str(HOST_DIR),

@@ -31,6 +31,15 @@ class DashboardPollingTests(unittest.TestCase):
         self.assertIn("localStorage.setItem('tinyPhosTheme'", dashboard)
         self.assertIn("$('themeToggle').onclick=", dashboard)
 
+    def test_codex_interactive_approval_has_independent_dashboard_and_backend_control(self):
+        bridge = (ROOT / "host" / "bridge.py").read_text(encoding="utf-8")
+        dashboard = (ROOT / "host" / "dashboard" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('status["codex_interactive_approval"] = permission_approval.status("codex")', bridge)
+        self.assertIn('"/api/v1/codex-interactive-approval"', bridge)
+        self.assertIn('"/api/v1/codex-permission"', bridge)
+        self.assertIn('id="codexApprovalToggle"', dashboard)
+        self.assertIn("renderCodexApproval(status.codex_interactive_approval||{})", dashboard)
+
 
 if __name__ == "__main__":
     unittest.main()

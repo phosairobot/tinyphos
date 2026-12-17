@@ -1,4 +1,4 @@
-"""One-shot, fail-closed routing for Claude Code PermissionRequest hooks."""
+"""One-shot, fail-closed routing for native agent permission hooks."""
 from __future__ import annotations
 
 import secrets
@@ -32,33 +32,51 @@ class PermissionApprovalManager:
         self._last = {"outcome": "NONE", "request_id": None, "session_id": None,
                       "description": None, "operation": None, "project": None,
                       "review_only": False, "started_at": None, "duration_ms": None}
+        self._last_by_source = {}
         self._completed_ids = set()
 
     def _prefs(self):
         from preferences import load_preferences
         return load_preferences(self._preference_path)
 
-    def enabled(self):
-        return self._prefs().get("claude_interactive_approval_enabled") is True
+    @staticmethod
+    def _source_config(source):
+        return {"claude-code": ("CLAUDE_CODE", "claude_interactive_approval_enabled",
+                                "claude_permission_projects", "cc"),
+                "codex": ("CODEX", "codex_interactive_approval_enabled",
+                          "codex_permission_projects", "cx")}.get(source)
 
-    def project_installed(self, project_root):
-        projects = self._prefs().get("claude_permission_projects", [])
+    def enabled(self, source="claude-code"):
+        config = self._source_config(source)
+        return bool(config and self._prefs().get(config[1]) is True)
+
+    def project_installed(self, project_root, source="claude-code"):
+        config = self._source_config(source)
+        projects = self._prefs().get(config[2], []) if config else []
         return isinstance(projects, list) and project_root in projects
 
-    def set_enabled(self, value):
+    def set_enabled(self, value, source="claude-code"):
         if not isinstance(value, bool):
             raise ValueError("enabled must be boolean")
+        config = self._source_config(source)
+        if not config:
+            raise ValueError("unsupported permission source")
         from preferences import update_preferences
-        update_preferences(self._preference_path, claude_interactive_approval_enabled=value)
+        update_preferences(self._preference_path, **{config[1]: value})
         if not value:
-            self._cancel_active()
-        return self.status()
+            self._cancel_active(source=source)
+        return self.status(source)
 
-    def status(self):
+    def status(self, source="claude-code"):
         preferences = self._prefs()
+        config = self._source_config(source)
+        if not config:
+            raise ValueError("unsupported permission source")
         with self._condition:
-            pending = self._active
-            result = dict(self._last)
+            pending = self._active if self._active and self._active.get("source") == source else None
+            result = dict(self._last_by_source.get(source, {"outcome": "NONE", "request_id": None,
+                "session_id": None, "description": None, "operation": None, "project": None,
+                "review_only": False, "started_at": None, "duration_ms": None}))
             if pending:
                 result.update({
                     "outcome": "PENDING", "request_id": pending["request_id"],
@@ -69,25 +87,32 @@ class PermissionApprovalManager:
                     "remaining_seconds": max(0, int(pending["deadline"] - time.monotonic())),
                 })
             result.update({
-                "enabled": preferences.get("claude_interactive_approval_enabled") is True,
-                "hook_api_supported": bool(preferences.get("claude_permission_hook_version")),
-                "hook_version": preferences.get("claude_permission_hook_version"),
-                "installed_project_count": (len(preferences.get("claude_permission_projects", []))
-                                            if isinstance(preferences.get("claude_permission_projects", []), list) else 0),
+                "enabled": preferences.get(config[1]) is True,
+                "hook_api_supported": bool(preferences.get(
+                    "claude_permission_hook_version" if source == "claude-code"
+                    else "codex_permission_hook_version")) and bool(preferences.get(config[2], [])),
+                "hook_version": preferences.get("claude_permission_hook_version" if source == "claude-code"
+                                                  else "codex_permission_hook_version"),
+                "installed_project_count": (len(preferences.get(config[2], []))
+                                            if isinstance(preferences.get(config[2], []), list) else 0),
                 "firmware_supported": bool(self._capability_supported()),
                 "scope_display_supported": bool(self._scope_display_supported()),
                 "review_only_supported": bool(self._review_only_supported()),
                 "device_connected": bool(self._is_connected()),
                 "pending": bool(pending),
+                "physical_request_pending": self._active is not None,
+                "pending_agent": self._active.get("agent") if self._active else None,
             })
             return result
 
     def process(self, request):
-        if not self.enabled():
+        source = request.get("source") if isinstance(request, dict) else None
+        config = self._source_config(source)
+        if not config or not self.enabled(source):
             self._record(request, "DISABLED")
             self._diagnostic("disabled: interactive approval is off", request)
             return {"decision": None, "outcome": "DISABLED"}
-        if not self.project_installed(request.get("project_root")):
+        if not self.project_installed(request.get("project_root"), source):
             self._record(request, "PROJECT_NOT_INSTALLED")
             self._diagnostic("project not registered for interactive approval", request)
             return {"decision": None, "outcome": "PROJECT_NOT_INSTALLED"}
@@ -127,6 +152,7 @@ class PermissionApprovalManager:
                     "request_id", "session_id", "description", "operation", "project",
                     "review_only", "started_at")}
                 self._last.update({"outcome": "PENDING", "duration_ms": None})
+                self._last_by_source[source] = dict(self._last)
         if busy:
             self._diagnostic("BUSY: another permission request is active or already completed", request)
             return {"decision": None, "outcome": "BUSY"}
@@ -159,18 +185,16 @@ class PermissionApprovalManager:
                     break
                 self._condition.wait(remaining)
             result = pending["result"] if self._active is pending else None
+            outcome = {"allow_once": "ALLOW_ONCE", "deny": "DENY",
+                       "review_on_computer": "REVIEW_ON_COMPUTER",
+                       "cancelled": "CANCELLED"}.get(result, "TIMED_OUT")
             if self._active is pending:
                 self._active = None
                 if result is None:
                     self._record_locked(request, "TIMED_OUT", started)
-                    outcome = "TIMED_OUT"
                 else:
-                    outcome = {"allow_once": "ALLOW_ONCE", "deny": "DENY",
-                               "review_on_computer": "REVIEW_ON_COMPUTER",
-                               "cancelled": "CANCELLED"}.get(result, "REVIEW_ON_COMPUTER")
                     self._record_locked(request, outcome, started)
                 self._remember_completed(request["request_id"])
-            outcome = self._last["outcome"]
 
         if result is None:
             threading.Thread(target=self._cancel_device, args=(request,),
@@ -182,17 +206,20 @@ class PermissionApprovalManager:
                    "cancelled": "CANCELLED"}.get(result, "REVIEW_ON_COMPUTER")
         return {"decision": decision, "outcome": outcome}
 
-    @staticmethod
-    def _valid_request(request):
+    @classmethod
+    def _valid_request(cls, request):
+        config = cls._source_config(request.get("source")) if isinstance(request, dict) else None
+        if not config:
+            return False
+        agent, _, _, prefix = config
         return (isinstance(request, dict)
-                and request.get("source") == "claude-code"
-                and request.get("agent") == "CLAUDE_CODE"
+                and request.get("agent") == agent
                 and isinstance(request.get("request_id"), str)
                 and re.fullmatch(r"p-[0-9a-f]{15}", request["request_id"]) is not None
                 and isinstance(request.get("session_id"), str)
-                and re.fullmatch(r"cc-[0-9a-f]{20}", request["session_id"]) is not None
+                and re.fullmatch(prefix + r"-[0-9a-f]{20}", request["session_id"]) is not None
                 and isinstance(request.get("lifecycle_session_id"), str)
-                and re.fullmatch(r"cc-[0-9a-f]{24}", request["lifecycle_session_id"]) is not None
+                and re.fullmatch(prefix + r"-[0-9a-f]{24}", request["lifecycle_session_id"]) is not None
                 and classification_is_supported(request.get("classification"))
                 and operation_matches_classification(request.get("classification"), request.get("operation"))
                 and type(request.get("review_only", False)) is bool
@@ -247,10 +274,10 @@ class PermissionApprovalManager:
     def cancel_session(self, session_id):
         return self._cancel_active(session_id)
 
-    def _cancel_active(self, session_id=None):
+    def _cancel_active(self, session_id=None, source=None):
         with self._condition:
             pending = self._active
-            if not pending or (session_id is not None and
+            if not pending or (source is not None and pending.get("source") != source) or (session_id is not None and
                                session_id not in (pending["session_id"], pending.get("lifecycle_session_id"))):
                 return False
             pending["result"] = "cancelled"
@@ -295,7 +322,7 @@ class PermissionApprovalManager:
             self._record_locked(request, outcome)
 
     def _record_locked(self, request, outcome, started=None):
-        self._last = {
+        record = {
             "outcome": outcome, "request_id": request.get("request_id"),
             "session_id": request.get("session_id"),
             "description": request.get("description"), "operation": request.get("operation"),
@@ -303,6 +330,10 @@ class PermissionApprovalManager:
             "started_at": time.strftime("%H:%M:%S"),
             "duration_ms": int(max(0, time.monotonic() - started) * 1000) if started else None,
         }
+        source = request.get("source", "claude-code")
+        self._last_by_source[source] = record
+        if source == "claude-code":
+            self._last = record
 
     def _diagnostic(self, reason, request):
         if self._log:

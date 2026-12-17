@@ -22,6 +22,8 @@ def run_control(action, *args):
         "install-claude-global", "uninstall-claude-global", "uninstall-claude",
         "install-codex-project", "uninstall-codex-project", "verify-codex-project",
         "install-codex-global", "uninstall-codex-global", "verify-codex-global",
+        "install-codex-permission-project", "uninstall-codex-permission-project",
+        "verify-codex-permission-project",
     }
     if needs_environment and not VENV_PYTHON.is_file():
         result = subprocess.call([sys.executable, str(CONTROL), "install-env"], cwd=ROOT)
@@ -328,11 +330,14 @@ def claude_menu():
 
 def codex_menu():
     try:
-        choice = input("Codex: 1 Install project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify global  6 Verify project  0 Return: ").strip()
+        choice = input("Codex: 1 Install project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify global  6 Verify project  7 Install optional project interactive approval  8 Uninstall project interactive approval  9 Verify project interactive approval  0 Return: ").strip()
     except (EOFError, KeyboardInterrupt): return 0
     actions = {"1": ("install-codex-project", True), "2": ("install-codex-global", False),
                "3": ("uninstall-codex-project", True), "4": ("uninstall-codex-global", False),
-               "5": ("verify-codex-global", False), "6": ("verify-codex-project", True)}
+               "5": ("verify-codex-global", False), "6": ("verify-codex-project", True),
+               "7": ("install-codex-permission-project", True),
+               "8": ("uninstall-codex-permission-project", True),
+               "9": ("verify-codex-permission-project", True)}
     if choice not in actions: return 0
     action, project_required = actions[choice]
     if project_required:
@@ -340,7 +345,10 @@ def codex_menu():
         if project is None: return 0
         project = project.expanduser().resolve()
         print(f"Selected Codex project folder: {project}")
-        if not action.startswith("verify") and not confirm("Continue with this Codex project configuration?"): return 0
+        if not action.startswith("verify"):
+            prompt = ("Install optional Codex interactive approval? You must review and trust the hook in Codex /hooks."
+                      if "permission" in action else "Continue with this Codex project configuration?")
+            if not confirm(prompt): return 0
         return run_control(action, project)
     if action.endswith("global") and action.startswith(("install", "uninstall")):
         verb = "Install" if action.startswith("install") else "Remove"
