@@ -26,6 +26,7 @@ test('one status poll carries approval and notification summaries', () => {
   assert.match(dashboard, /status\.claude_interactive_approval/);
   assert.match(dashboard, /status\.codex_interactive_approval/);
   assert.doesNotMatch(dashboard, /permission-demo/);
+  assert.match(dashboard, /PROJECT_NOT_INSTALLED:'Select this project in Agent Configuration and install its Approval hook\.'/);
 });
 
 test('theme remains accessible and persistent', () => {

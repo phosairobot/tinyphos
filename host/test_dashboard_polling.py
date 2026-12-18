@@ -55,6 +55,7 @@ class DashboardPollingTests(unittest.TestCase):
         self.assertIn('"/api/v1/codex-permission"', bridge)
         self.assertIn('id="codexApprovalToggle"', dashboard)
         self.assertIn("renderApproval('codex',status.codex_interactive_approval||{},'Codex')", dashboard)
+        self.assertIn("PROJECT_NOT_INSTALLED:'Select this project in Agent Configuration and install its Approval hook.'", dashboard)
 
 
 if __name__ == "__main__":

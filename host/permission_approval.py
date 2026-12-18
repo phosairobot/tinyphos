@@ -36,6 +36,8 @@ class PermissionApprovalManager:
                       "description": None, "operation": None, "project": None,
                       "review_only": False, "started_at": None, "duration_ms": None}
         self._last_by_source = {}
+        self._last_sequence_by_source = {}
+        self._request_sequence = 0
         self._completed_ids = set()
 
     def _prefs(self):
@@ -122,6 +124,11 @@ class PermissionApprovalManager:
                     "lifecycle_session_id": self._active.get("lifecycle_session_id")}
 
     def process(self, request):
+        if isinstance(request, dict):
+            request = dict(request)
+            with self._condition:
+                self._request_sequence += 1
+                request["_manager_sequence"] = self._request_sequence
         source = request.get("source") if isinstance(request, dict) else None
         config = self._source_config(source)
         if not config or not self.enabled(source):
@@ -181,6 +188,7 @@ class PermissionApprovalManager:
                     "review_only", "started_at")}
                 self._last.update({"outcome": "PENDING", "duration_ms": None})
                 self._last_by_source[source] = dict(self._last)
+                self._last_sequence_by_source[source] = pending["_manager_sequence"]
         if busy:
             self._diagnostic("BUSY: another permission request is active or already completed", request)
             return {"decision": None, "outcome": "BUSY"}
@@ -362,9 +370,12 @@ class PermissionApprovalManager:
             "duration_ms": int(max(0, time.monotonic() - started) * 1000) if started else None,
         }
         source = request.get("source", "claude-code")
-        self._last_by_source[source] = record
-        if source == "claude-code":
-            self._last = record
+        sequence = request.get("_manager_sequence", 0)
+        if sequence >= self._last_sequence_by_source.get(source, -1):
+            self._last_by_source[source] = record
+            self._last_sequence_by_source[source] = sequence
+            if source == "claude-code":
+                self._last = record
 
     def _diagnostic(self, reason, request):
         if self._log:

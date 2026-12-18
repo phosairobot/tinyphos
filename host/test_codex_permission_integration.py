@@ -96,12 +96,32 @@ class CodexPermissionIntegrationTests(unittest.TestCase):
                     self.assertEqual(dispatched["request_id"], request["request_id"])
                     self.assertEqual(dispatched["session_id"], request["session_id"])
                     self.assertEqual(dispatched["operation"], "mkdir -p tests")
+                    # A concurrent Codex session outside the configured project
+                    # gets native fallback and cannot replace the active request.
+                    other_project = project.parent / "other-project"
+                    other_project.mkdir()
+                    other_fixture = {**fixture, "session_id": "codex-second-live-session",
+                                     "cwd": str(other_project)}
+                    other_request = permission_adapter.normalize_request(other_fixture, other_project)
+                    other_result = []
+                    other_hook = threading.Thread(target=lambda: other_result.append(
+                        permission_adapter.request_decision(other_request, base=base)), daemon=True)
+                    other_hook.start()
+                    other_hook.join(2)
+                    self.assertFalse(other_hook.is_alive())
+                    self.assertEqual(other_result, [""])
+                    self.assertEqual(manager._last_by_source["codex"]["outcome"], "PROJECT_NOT_INSTALLED")
+                    self.assertEqual(sum(json.loads(w).get("type") == "permission_request"
+                                         for w in usb.writes), 1)
+                    self.assertEqual(manager._active["request_id"], request["request_id"])
                     device.permission_event_handler({"type": "permission_response",
                         "request_id": request["request_id"], "session_id": request["session_id"],
                         "choice": "allow_once"})
                     hook.join(2)
                     self.assertFalse(hook.is_alive())
                     self.assertEqual(json.loads(hook_result[0])["hookSpecificOutput"]["decision"]["behavior"], "allow")
+                    self.assertEqual(manager.status("codex")["outcome"], "PROJECT_NOT_INSTALLED",
+                                     "older active approval completion must not hide a newer project error")
                     self.assertNotIn("do not forward", json.dumps(dispatched))
 
                     review_fixture = {**fixture, "tool_name": "Write",

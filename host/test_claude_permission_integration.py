@@ -129,6 +129,24 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                     self.assertNotIn("description", request_wire)
                     self.assertLessEqual(len(next(wire for wire in usb.writes
                                                   if json.loads(wire).get("type") == "permission_request").rstrip()), 255)
+                    # A second live Claude session in an unconfigured project must
+                    # fall back to Claude without taking over the physical slot.
+                    other_project = project.parent / "other-project"
+                    other_project.mkdir()
+                    other_fixture = {**fixture, "session_id": "claude-second-live-session",
+                                     "cwd": str(other_project)}
+                    other_request = permission_adapter.normalize_request(other_fixture, other_project)
+                    other_result = []
+                    other_hook = threading.Thread(target=lambda: other_result.append(
+                        permission_adapter.request_decision(other_request, base=base)), daemon=True)
+                    other_hook.start()
+                    other_hook.join(2)
+                    self.assertFalse(other_hook.is_alive())
+                    self.assertEqual(other_result, [""])
+                    self.assertEqual(manager._last_by_source["claude-code"]["outcome"], "PROJECT_NOT_INSTALLED")
+                    self.assertEqual(sum(json.loads(w).get("type") == "permission_request"
+                                         for w in usb.writes), 1)
+                    self.assertEqual(manager._active["request_id"], normalized["request_id"])
                     response = {"v": 1, "id": "perm-" + normalized["request_id"],
                                 "type": "permission_response", "request_id": normalized["request_id"],
                                 "session_id": normalized["session_id"], "choice": "allow_once"}
@@ -142,6 +160,8 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                                                capture_output=True, text=True, check=True)
                     self.assertIn(".claude/", operation.stdout)
                     self.assertFalse(manager.status()["pending"])
+                    self.assertEqual(manager.status()["outcome"], "PROJECT_NOT_INSTALLED",
+                                     "older active approval completion must not hide a newer project error")
                     self.assertTrue(any(json.loads(wire).get("type") == "ack"
                                         and json.loads(wire).get("id") == response["id"]
                                         for wire in usb.writes))
