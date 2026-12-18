@@ -126,8 +126,10 @@ class AgentLifecycleManager:
         self._session_counter = {}
         self._desired = "OFFLINE"
         self._desired_agent = self._mode_agent()
+        self._desired_selection = None
         self._confirmed = None
         self._confirmed_agent = None
+        self._confirmed_selection = None
         self._pending = None
         self._pending_agent = None
         self._mode_sync_pending = False
@@ -514,6 +516,7 @@ class AgentLifecycleManager:
             self._urgent.clear()
             self._confirmed = None
             self._confirmed_agent = None
+            self._confirmed_selection = None
             self._blocked_after_failure = False
             self._desired = self._effective_state(time.monotonic())
             self._desired_agent = self._effective_agent(time.monotonic())
@@ -529,6 +532,7 @@ class AgentLifecycleManager:
             self._urgent.clear()
             self._confirmed = None
             self._confirmed_agent = None
+            self._confirmed_selection = None
             self._pending = None
             self._pending_agent = None
             self._blocked_after_failure = True
@@ -782,11 +786,14 @@ class AgentLifecycleManager:
                 if self._stopping:
                     return
                 now = time.monotonic()
+                before_selection = self._desired_selection
                 before = self._desired
                 before_agent = self._desired_agent
+                self._desired_selection = self._selected_session(now)
                 self._desired = self._effective_state(now)
                 self._desired_agent = self._effective_agent(now)
-                if self._desired != before or self._desired_agent != before_agent:
+                if (self._desired != before or self._desired_agent != before_agent
+                        or self._desired_selection != before_selection):
                     self._version += 1
                 self._purge_urgent(now)
                 if self._permission_details().get("active"):
@@ -826,7 +833,10 @@ class AgentLifecycleManager:
                 dispatch_event_id = item["event_id"] if item else self._desired_event_id
                 dispatch_context = self._event_context.get(dispatch_event_id)
                 same_agent = self._send_agent_state is None or agent == self._confirmed_agent
-                if state not in VALID_STATES or (state == self._confirmed and same_agent):
+                selected = (item.get("session") if item and not item.get("diagnostic")
+                            else self._desired_selection)
+                same_selection = self._send_agent_state is None or selected == self._confirmed_selection
+                if state not in VALID_STATES or (state == self._confirmed and same_agent and same_selection):
                     if item and item.get("diagnostic"):
                         result = self._event_results.get(item["event_id"])
                         if result:
@@ -846,6 +856,7 @@ class AgentLifecycleManager:
                     self._mode_sync_pending = False
                 self._integration_state = "SENDING"
                 version = self._version
+                dispatch_selection = selected
                 result_record = self._event_results.get(dispatch_event_id) if dispatch_event_id else None
                 if result_record:
                     result_record["command_sent"] = state
@@ -874,6 +885,7 @@ class AgentLifecycleManager:
                     if self._send_agent_state:
                         returned_agent = result.get("agent")
                         self._confirmed_agent = returned_agent if isinstance(returned_agent, str) else None
+                        self._confirmed_selection = dispatch_selection
                     self._last_error = ""
                     self._blocked_after_failure = False
                 else:

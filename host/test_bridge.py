@@ -1,6 +1,7 @@
 import json
 import queue
 import threading
+import tempfile
 import time
 import unittest
 import io
@@ -9,6 +10,8 @@ from unittest.mock import patch
 
 import bridge
 from integrations.codex.hook_adapter import sanitized_event
+from integrations.claude_code.hook_adapter import sanitized_event as sanitized_claude_event
+from integrations.codex.hook_adapter import sanitized_event as sanitized_codex_event
 from permission_demo import PermissionDemo
 
 
@@ -121,6 +124,51 @@ class BridgeTests(unittest.TestCase):
     def connect(self):
         self.bridge.connect(self.port.device, 1)
         self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
+
+    def post_native_lifecycle_event(self, payload, manager):
+        handler = bridge.Handler.__new__(bridge.Handler)
+        encoded = json.dumps(payload).encode()
+        handler.headers = {"Content-Type": "application/json", "Content-Length": str(len(encoded))}
+        handler.path = "/api/v1/events"
+        handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+        handler._guard = lambda app=False: True
+        handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+        handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+        with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", manager):
+            handler.do_POST()
+        self.assertEqual(handler.response_code, 204)
+        return manager.status()
+
+    def make_lifecycle_manager(self, mode, focus_path=None):
+        self.agent_capable = True
+        manager = bridge.AgentLifecycleManager(
+            lambda state, timeout: self.bridge.set_state(state, timeout, lifecycle=True),
+            self.bridge.is_connected, self.bridge.get_timeout,
+            mode_config_path=focus_path,
+            send_agent_state=lambda state, agent, timeout: self.bridge.set_state(
+                state, timeout, lifecycle=True, agent=agent))
+        self.addCleanup(manager.close)
+        self.bridge.lifecycle = manager
+        manager.configure(mode)
+        self.connect()
+        return manager
+
+    def assert_native_usb_delivery(self, manager, source, hook_event, state, agent,
+                                   session_id="opaque-session"):
+        raw = {"hook_event_name": hook_event, "session_id": session_id,
+               "cwd": "/Users/example/work/project"}
+        payload = sanitized_claude_event(raw) if source == "claude-code" else sanitized_codex_event(raw)
+        self.assertNotIn("/Users/example", json.dumps(payload))
+        self.post_native_lifecycle_event(payload, manager)
+        self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == state and
+                                     manager.status()["confirmed_agent"] == agent),
+                        manager.status())
+        writes = [json.loads(data) for data in self.device.writes]
+        matching = [item for item in writes if item.get("type") == "set_state" and
+                    item.get("state") == state and item.get("agent") == agent]
+        self.assertTrue(matching, writes)
+        self.assertEqual(manager.status()["desired_state"], state)
+        self.assertEqual(manager.status()["desired_agent"], agent)
 
     def test_auto_selection_uses_serial_metadata_not_mac_port_names(self):
         self.bridge.connect(timeout_seconds=1)
@@ -712,6 +760,82 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(handler.response_code, 204)
         self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == "THINKING"))
         self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
+
+    def test_native_claude_payload_reaches_serialized_usb_ack(self):
+        manager = self.make_lifecycle_manager("CLAUDE_CODE")
+        self.assert_native_usb_delivery(manager, "claude-code", "UserPromptSubmit",
+                                        "THINKING", "CLAUDE_CODE")
+
+    def test_native_codex_payload_reaches_serialized_usb_ack(self):
+        manager = self.make_lifecycle_manager("CODEX")
+        self.assert_native_usb_delivery(manager, "codex", "UserPromptSubmit",
+                                        "THINKING", "CODEX")
+
+    def test_auto_focus_initializes_and_dispatches_native_claude_event(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.make_lifecycle_manager("AUTO", directory + "/preferences.json")
+            manager.configure_focus(dwell_ms=0)
+            self.assertEqual(manager.status()["session_focus"]["mode"], "AUTO_FOCUS")
+            self.assert_native_usb_delivery(manager, "claude-code", "UserPromptSubmit",
+                                            "THINKING", "CLAUDE_CODE")
+
+    def test_auto_focus_prioritizes_waiting_codex_and_dispatches_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.make_lifecycle_manager("AUTO", directory + "/preferences.json")
+            manager.configure_focus(dwell_ms=0)
+            self.assert_native_usb_delivery(manager, "claude-code", "UserPromptSubmit",
+                                            "THINKING", "CLAUDE_CODE", "claude-session")
+            self.assert_native_usb_delivery(manager, "codex", "PermissionRequest",
+                                            "WAITING_USER", "CODEX", "codex-session")
+
+    def test_session_lock_persists_preference_and_dispatches_locked_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = directory + "/preferences.json"
+            manager = self.make_lifecycle_manager("AUTO", config)
+            manager.configure_focus(dwell_ms=0)
+            raw = {"hook_event_name": "UserPromptSubmit", "session_id": "claude-session"}
+            payload = sanitized_claude_event(raw)
+            self.post_native_lifecycle_event(payload, manager)
+            self.assertTrue(self.wait_for(lambda: manager.status()["sessions"]))
+            card = manager.status()["sessions"][0]
+            manager.configure_focus(session={"source": "claude-code", "session_id": card["session_id"]})
+            self.assertEqual(manager.status()["session_focus"]["mode"], "SESSION_LOCK")
+            self.assert_native_usb_delivery(manager, "claude-code", "UserPromptSubmit",
+                                            "THINKING", "CLAUDE_CODE", "claude-session")
+            self.assert_native_usb_delivery(manager, "claude-code", "Stop",
+                                            "DONE", "CLAUDE_CODE", "claude-session")
+
+    def test_session_lock_change_dispatches_even_when_agent_and_state_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.make_lifecycle_manager("CLAUDE_CODE", directory + "/preferences.json")
+            manager.configure_focus(dwell_ms=0)
+            first = sanitized_claude_event({"hook_event_name": "UserPromptSubmit", "session_id": "first"})
+            self.post_native_lifecycle_event(first, manager)
+            self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == "THINKING"))
+            second = sanitized_claude_event({"hook_event_name": "UserPromptSubmit", "session_id": "second"})
+            self.post_native_lifecycle_event(second, manager)
+            self.assertTrue(self.wait_for(lambda: len(manager.status()["sessions"]) == 2))
+            cards = manager.status()["sessions"]
+            target = next(card for card in cards if card["session_id"] == second["session_id"])
+            before = len([data for data in self.device.writes
+                          if json.loads(data).get("type") == "set_state"])
+            manager.configure_focus(session={"source": "claude-code", "session_id": target["session_id"]})
+            self.assertTrue(self.wait_for(lambda: len([data for data in self.device.writes
+                if json.loads(data).get("type") == "set_state"]) > before))
+            command = [json.loads(data) for data in self.device.writes
+                       if json.loads(data).get("type") == "set_state"][-1]
+            self.assertEqual(command["state"], "THINKING")
+            self.assertEqual(command["agent"], "CLAUDE_CODE")
+            self.assertEqual(manager.status()["session_focus"]["selected_session"]["session_id"],
+                             target["session_id"])
+
+    def test_mode_filters_other_agent_events_without_serial_dispatch(self):
+        manager = self.make_lifecycle_manager("CLAUDE_CODE")
+        before = len([item for item in self.device.writes if json.loads(item).get("type") == "set_state"])
+        payload = sanitized_codex_event({"hook_event_name": "UserPromptSubmit", "session_id": "x"})
+        self.post_native_lifecycle_event(payload, manager)
+        self.assertEqual(manager.status()["active_sessions"], 0)
+        self.assertEqual(len([item for item in self.device.writes if json.loads(item).get("type") == "set_state"]), before)
 
     def test_lifecycle_mode_endpoint_accepts_one_backend_mode(self):
         class FakeLifecycle:
