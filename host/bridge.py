@@ -881,7 +881,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/v1/agent-configuration":
             if not self._guard(app=True): return
             try:
-                self._json(200, configuration_status())
+                self._json(200, configuration_status(
+                    preference_path=permission_approval.preference_path))
             except (OSError, RuntimeError, ValueError) as exc:
                 self._json(500, {"error": f"Could not read agent configuration: {exc}"})
             return
@@ -936,7 +937,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     result = configure_agent(body["provider"], body["feature"], body["scope"],
                                              body["operation"], project=project,
-                                             confirmed=confirmed)
+                                             confirmed=confirmed,
+                                             preference_path=permission_approval.preference_path)
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                     self._json(409, {"error": f"Agent configuration failed: {exc}"})
                     return

@@ -10,6 +10,7 @@ from collections import deque
 from integrations.claude_code.permission_classifier import (
     PRESENTATION_LABELS, classification_is_supported, operation_matches_classification,
 )
+from permission_registry import project_is_registered
 
 
 class PermissionApprovalManager:
@@ -44,6 +45,10 @@ class PermissionApprovalManager:
         from preferences import load_preferences
         return load_preferences(self._preference_path)
 
+    @property
+    def preference_path(self):
+        return self._preference_path
+
     @staticmethod
     def _source_config(source):
         return {"claude-code": ("CLAUDE_CODE", "claude_interactive_approval_enabled",
@@ -57,8 +62,7 @@ class PermissionApprovalManager:
 
     def project_installed(self, project_root, source="claude-code"):
         config = self._source_config(source)
-        projects = self._prefs().get(config[2], []) if config else []
-        return isinstance(projects, list) and project_root in projects
+        return bool(config and project_is_registered(project_root, source, self._preference_path))
 
     def set_enabled(self, value, source="claude-code"):
         if not isinstance(value, bool):

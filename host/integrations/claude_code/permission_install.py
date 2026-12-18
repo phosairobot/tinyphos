@@ -20,7 +20,6 @@ except ImportError:
     from compat import parse_version, supported_hook_events
     from install_hooks import _atomic_write, _backup_path, _read_settings
 from lifecycle import default_mode_config_path
-from preferences import load_preferences, update_preferences
 
 ADAPTER = Path(__file__).with_name("permission_adapter.py").resolve()
 HOOK_TIMEOUTS = {"PermissionRequest": 80, "Interrupt": 2, "SessionEnd": 1}
@@ -226,30 +225,15 @@ def verify_project(project, python_executable=None, adapter_path=None, events=No
     return True
 
 
-def _register_project(project, version):
-    root = str(Path(project).resolve())
-    path = default_mode_config_path()
-    preferences = load_preferences(path)
-    projects = preferences.get("claude_permission_projects", [])
-    if not isinstance(projects, list):
-        projects = []
-    if root not in projects:
-        projects.append(root)
-    update_preferences(path, claude_permission_projects=sorted(set(projects)),
-                       claude_permission_hook_version=version)
+def _register_project(project, version, preference_path=None):
+    from permission_registry import set_project_registered
+    set_project_registered(project, "claude-code", preference_path or default_mode_config_path(),
+                           True, version)
 
 
-def _unregister_project(project):
-    root = str(Path(project).resolve())
-    path = default_mode_config_path()
-    preferences = load_preferences(path)
-    projects = preferences.get("claude_permission_projects", [])
-    if not isinstance(projects, list):
-        projects = []
-    remaining = [entry for entry in projects if entry != root]
-    update_preferences(path, claude_permission_projects=remaining,
-                       claude_permission_hook_version=(preferences.get("claude_permission_hook_version")
-                                                       if remaining else None))
+def _unregister_project(project, preference_path=None):
+    from permission_registry import set_project_registered
+    set_project_registered(project, "claude-code", preference_path or default_mode_config_path(), False)
 
 
 def main(argv=None):

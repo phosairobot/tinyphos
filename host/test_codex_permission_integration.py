@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +13,18 @@ from unittest.mock import patch
 import bridge as bridge_module
 from integrations.codex import permission_adapter
 from permission_approval import PermissionApprovalManager
-from preferences import update_preferences
+
+
+def web_configure_approval(base, project, operation="install"):
+    with urllib.request.urlopen(base + "/api/v1/session", timeout=2) as response:
+        token = json.loads(response.read().decode())["token"]
+    payload = {"provider": "codex", "feature": "approval", "scope": "project",
+               "operation": operation, "project": str(project), "confirmed": False}
+    request = urllib.request.Request(base + "/api/v1/agent-configuration",
+        data=json.dumps(payload).encode(), method="POST",
+        headers={"Content-Type": "application/json", "X-TinyPhos-Token": token})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read().decode())
 
 
 class MockUsb:
@@ -48,8 +60,7 @@ class CodexPermissionIntegrationTests(unittest.TestCase):
             project = Path(tmp).resolve() / "sample"
             project.mkdir()
             pref = project / "host.json"
-            update_preferences(pref, codex_interactive_approval_enabled=True,
-                               codex_permission_projects=[str(project)])
+            pref.write_text(json.dumps({"codex_interactive_approval_enabled": True}), encoding="utf-8")
             device = bridge_module.DeviceBridge()
             usb = MockUsb()
             device.ser, device.port, device.state = usb, "MOCK-USB", "CONNECTED"
@@ -82,6 +93,24 @@ class CodexPermissionIntegrationTests(unittest.TestCase):
                  patch.object(bridge_module, "permission_approval", manager):
                 serving = threading.Thread(target=server.serve_forever, daemon=True)
                 serving.start()
+                installed = web_configure_approval(base, project)
+                self.assertTrue(installed["verified"])
+                self.assertTrue(manager.project_installed(str(project), "codex"))
+                from preferences import update_preferences
+                update_preferences(pref, codex_permission_projects=[])
+                verify = web_configure_approval(base, project, "verify")
+                self.assertFalse(verify["verified"])
+                self.assertEqual(verify["status"], "Update Required")
+                self.assertFalse(manager.project_installed(str(project), "codex"))
+                repaired = web_configure_approval(base, project, "repair")
+                self.assertTrue(repaired["verified"])
+                self.assertTrue(manager.project_installed(str(project), "codex"))
+                restarted = PermissionApprovalManager(device.send_permission_request,
+                    device.send_permission_cancel, device.is_connected,
+                    lambda: device.permission_ui_supported, pref, timeout_seconds=2,
+                    scope_display_supported=lambda: device.permission_scope_display_supported,
+                    notification_supported=lambda: True, enqueue_notice=lambda item: notices.append(item) or True)
+                self.assertTrue(restarted.project_installed(str(project), "codex"))
                 hook_result = []
                 hook = threading.Thread(target=lambda: hook_result.append(
                     permission_adapter.request_decision(request, base=base)), daemon=True)

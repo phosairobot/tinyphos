@@ -16,6 +16,7 @@ from integrations.codex import install_hooks as codex_hooks
 from integrations.codex import permission_install as codex_permission
 from lifecycle import default_mode_config_path
 from preferences import load_preferences, update_preferences
+from permission_registry import project_is_registered, set_project_registered
 
 _LOCK = threading.RLock()
 _PROJECTS_KEY = "agent_configuration_projects"
@@ -93,20 +94,20 @@ def _interpreter_path(value=None):
     return Path(value or sys.executable).expanduser().absolute()
 
 
-def _state():
-    return load_preferences(default_mode_config_path())
+def _state(preference_path=None):
+    return load_preferences(preference_path or default_mode_config_path())
 
 
-def _save_projects(projects):
-    update_preferences(default_mode_config_path(), **{_PROJECTS_KEY: projects})
+def _save_projects(projects, preference_path=None):
+    update_preferences(preference_path or default_mode_config_path(), **{_PROJECTS_KEY: projects})
 
 
-def _record(project, provider, feature, installed):
+def _record(project, provider, feature, installed, preference_path=None):
     if project is None:
         return
     key = str(project)
     with _LOCK:
-        state = _state()
+        state = _state(preference_path)
         records = state.get(_PROJECTS_KEY, {})
         if not isinstance(records, dict):
             records = {}
@@ -130,7 +131,7 @@ def _record(project, provider, feature, installed):
                 records[key] = item
             else:
                 records.pop(key, None)
-        _save_projects(records)
+        _save_projects(records, preference_path)
 
 
 def _claude_lifecycle_target(scope, project):
@@ -189,10 +190,11 @@ def _claude_lifecycle_verified(target, events, interpreter):
     return True
 
 
-def _feature_status(provider, feature, scope, project=None, interpreter=None, events=None):
+def _feature_status(provider, feature, scope, project=None, interpreter=None, events=None,
+                    preference_path=None):
     interpreter = _interpreter_path(interpreter)
     if provider == "claude_code" and feature == "approval" and not events:
-        version = _state().get("claude_permission_hook_version")
+        version = _state(preference_path).get("claude_permission_hook_version")
         if isinstance(version, str):
             try:
                 events = claude_permission.configured_events(version)
@@ -248,7 +250,7 @@ def _contains_tinyphos_entry(provider, feature, target):
 
 
 def _configure_agent(provider, feature, scope, operation, project=None, confirmed=False,
-                     interpreter=None, claude_executable="claude"):
+                     interpreter=None, claude_executable="claude", preference_path=None):
     """Install/update/repair/verify/uninstall one integration through its native installer."""
     if not all(isinstance(value, str) for value in (provider, feature, scope, operation)):
         raise ValueError("Agent, feature, scope, and action must be text values.")
@@ -269,13 +271,22 @@ def _configure_agent(provider, feature, scope, operation, project=None, confirme
     if scope == "global" and operation in ("install", "update", "repair") and confirmed is not True:
         raise ValueError("Confirm global installation before changing user-wide settings.")
     interpreter = _interpreter_path(interpreter)
+    preference_path = preference_path or default_mode_config_path()
     if operation == "verify":
-        event_map = _state().get(_HOOK_EVENTS_KEY, {})
+        state = _state(preference_path)
+        event_map = state.get(_HOOK_EVENTS_KEY, {})
         events = (event_map.get(f"{provider}:{scope}:{project or 'global'}", [])
                   if isinstance(event_map, dict) else [])
-        result = _feature_status(provider, feature, scope, project, interpreter, events)
+        result = _feature_status(provider, feature, scope, project, interpreter, events,
+                                 preference_path)
         if result["verified"] and scope == "project":
-            _record(project, provider, feature, True)
+            if feature == "approval":
+                source = "claude-code" if provider == "claude_code" else "codex"
+                if not project_is_registered(project, source, preference_path):
+                    return {**result, "verified": False, "status": "Update Required",
+                            "project": str(project),
+                            "message": "Approval hooks are present, but this project is not explicitly registered for runtime permission requests. Use Install / repair to authorize this project."}
+            _record(project, provider, feature, True, preference_path)
         if result["verified"]:
             message = "Settings verified. Review hook trust in the agent; trust and runtime readiness are not verified."
         elif result["status"] == "Update Required":
@@ -381,8 +392,18 @@ def _configure_agent(provider, feature, scope, operation, project=None, confirme
             raise RuntimeError("Codex approval hooks were written but verification failed.")
     if not ok:
         raise RuntimeError("The requested hook change could not be verified.")
+    if feature == "approval" and scope == "project":
+        source = "claude-code" if provider == "claude_code" else "codex"
+        if operation == "uninstall":
+            set_project_registered(project, source, preference_path, False)
+        else:
+            hook_version = version if provider == "claude_code" else "native PermissionRequest hooks"
+            set_project_registered(project, source, preference_path, True, hook_version)
+        registered = project_is_registered(project, source, preference_path)
+        if registered != (operation != "uninstall"):
+            raise RuntimeError("Approval hooks were changed, but runtime project registration could not be verified.")
     record_key = f"{provider}:{scope}:{project or 'global'}"
-    state = _state()
+    state = _state(preference_path)
     event_map = state.get(_HOOK_EVENTS_KEY, {})
     if not isinstance(event_map, dict):
         event_map = {}
@@ -391,19 +412,21 @@ def _configure_agent(provider, feature, scope, operation, project=None, confirme
             event_map[record_key] = list(events)
         else:
             event_map.pop(record_key, None)
-        update_preferences(default_mode_config_path(), **{_HOOK_EVENTS_KEY: event_map})
+        update_preferences(preference_path, **{_HOOK_EVENTS_KEY: event_map})
     if scope == "project":
-        _record(project, provider, feature, operation != "uninstall")
-    status = _feature_status(provider, feature, scope, project, interpreter, events)
+        _record(project, provider, feature, operation != "uninstall", preference_path)
+    status = _feature_status(provider, feature, scope, project, interpreter, events,
+                             preference_path)
     return {**status, "project": str(project) if project else None,
             "message": ("tinyPhos hooks removed and verified." if operation == "uninstall"
                                    else "Hooks installed and verified. Review hook trust in the agent before relying on events."),
             "backup": result.get("backup"), "installer_result": result}
 
 
-def configuration_status(interpreter=None):
+def configuration_status(interpreter=None, preference_path=None):
     """Return only registered project configurations and the two global lifecycle scopes."""
-    state = _state()
+    preference_path = preference_path or default_mode_config_path()
+    state = _state(preference_path)
     interpreter = _interpreter_path(interpreter)
     events = state.get(_HOOK_EVENTS_KEY, {})
     if not isinstance(events, dict):
@@ -440,7 +463,8 @@ def configuration_status(interpreter=None):
                     key = f"{provider}:project:{project}"
                     try:
                         integrations[provider][feature] = _feature_status(
-                            provider, feature, "project", project, interpreter, events.get(key, ()))
+                            provider, feature, "project", project, interpreter, events.get(key, ()),
+                            preference_path)
                     except (OSError, ValueError):
                         integrations[provider][feature] = {
                             "status": "Update Required", "verified": False,
@@ -455,13 +479,13 @@ def configuration_status(interpreter=None):
     for provider in _PROVIDERS:
         key = f"{provider}:global:global"
         globals_[provider] = _feature_status(provider, "lifecycle", "global", None,
-                                               interpreter, events.get(key, ()))
+                                               interpreter, events.get(key, ()), preference_path)
     return {"projects": rows, "global": globals_, "trust_policy": "Hook trust is managed in Claude Code or Codex and is never changed by tinyPhos."}
 
 
 def configure_agent(provider, feature, scope, operation, project=None, confirmed=False,
-                    interpreter=None, claude_executable="claude"):
+                    interpreter=None, claude_executable="claude", preference_path=None):
     """Serialize setting updates so overlapping local requests cannot race."""
     with _LOCK:
         return _configure_agent(provider, feature, scope, operation, project,
-                                confirmed, interpreter, claude_executable)
+                                confirmed, interpreter, claude_executable, preference_path)
