@@ -167,8 +167,11 @@ class BridgeTests(unittest.TestCase):
         matching = [item for item in writes if item.get("type") == "set_state" and
                     item.get("state") == state and item.get("agent") == agent]
         self.assertTrue(matching, writes)
-        self.assertEqual(manager.status()["desired_state"], state)
-        self.assertEqual(manager.status()["desired_agent"], agent)
+        status = manager.status()
+        self.assertEqual(status["desired_state"], state)
+        self.assertEqual(status["desired_agent"], agent)
+        self.assertIsNotNone(status["displayed_session"])
+        self.assertTrue(any(card["displayed"] for card in status["sessions"]))
 
     def test_auto_selection_uses_serial_metadata_not_mac_port_names(self):
         self.bridge.connect(timeout_seconds=1)
@@ -866,9 +869,9 @@ class BridgeTests(unittest.TestCase):
     def test_session_focus_endpoint_uses_authenticated_application_guard(self):
         class FakeLifecycle:
             def __init__(self): self.request = None
-            def configure_focus(self, focus_mode=None, session=None, dwell_ms=None):
-                self.request = (focus_mode, session, dwell_ms)
-                return {"mode": focus_mode or "SESSION_LOCK", "dwell_ms": dwell_ms}
+            def configure_focus(self, session=None):
+                self.request = session
+                return {"mode": "SESSION_LOCK" if session else "AUTO_FOCUS"}
         manager = FakeLifecycle()
         def invoke(payload):
             handler = bridge.Handler.__new__(bridge.Handler)
@@ -883,15 +886,41 @@ class BridgeTests(unittest.TestCase):
             handler.do_POST()
             return handler.response_code, json.loads(handler.wfile.getvalue()), guarded
         with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", manager):
-            code, result, guarded = invoke({"focus_mode":"SESSION_LOCK",
+            code, result, guarded = invoke({
                 "session":{"source":"claude-code", "session_id":"cc-pseudonymous"}})
             self.assertEqual(code, 200)
             self.assertEqual(guarded, [True])
-            self.assertEqual(manager.request, ("SESSION_LOCK",
-                {"source":"claude-code", "session_id":"cc-pseudonymous"}, None))
-            code, error, _ = invoke({"focus_mode":"SESSION_LOCK", "path":"/"})
+            self.assertEqual(manager.request,
+                {"source":"claude-code", "session_id":"cc-pseudonymous"})
+            code, error, _ = invoke({"session":{"source":"claude-code", "path":"/"}})
             self.assertEqual(code, 400)
-            self.assertIn("invalid fields", error["error"])
+            self.assertIn("session must identify", error["error"])
+
+    def test_ended_session_endpoints_require_authenticated_requests(self):
+        class FakeLifecycle:
+            def __init__(self): self.calls = []
+            def remove_ended_session(self, source, session_id):
+                self.calls.append(("remove", source, session_id)); return {"removed": 1}
+            def clear_ended_sessions(self):
+                self.calls.append(("clear",)); return {"removed": 2}
+        manager = FakeLifecycle()
+        def invoke(path, payload):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            encoded = json.dumps(payload).encode()
+            handler.headers = {"Content-Type":"application/json", "Content-Length":str(len(encoded))}
+            handler.path = path
+            handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+            guarded = []
+            handler._guard = lambda app=False: guarded.append(app) or True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+            with patch.object(bridge, "lifecycle", manager): handler.do_POST()
+            return handler.response_code, json.loads(handler.wfile.getvalue()), guarded
+        code, result, guarded = invoke("/api/v1/sessions/remove",
+                                       {"source":"codex", "session_id":"cx-ended"})
+        self.assertEqual((code, result["removed"], guarded), (200, 1, [True]))
+        code, result, guarded = invoke("/api/v1/sessions/clear-ended", {})
+        self.assertEqual((code, result["removed"], guarded), (200, 2, [True]))
 
     def test_application_rest_api_requires_loopback_and_local_token(self):
         handler = bridge.Handler.__new__(bridge.Handler)

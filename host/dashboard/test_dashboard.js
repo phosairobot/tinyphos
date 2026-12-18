@@ -43,13 +43,19 @@ test('agent configuration uses the authenticated host picker and explicit confir
   assert.doesNotMatch(dashboard, /type="file"/);
 });
 
-test('active sessions expose separate focus controls and stay hidden in MANUAL mode', () => {
+test('active sessions use direct lock controls and stay hidden in MANUAL mode', () => {
   assert.match(dashboard, /id="activeSessions" hidden/);
-  assert.match(dashboard, /id="sessionFocus"/);
-  assert.match(dashboard, /value="AUTO_FOCUS"/);
-  assert.match(dashboard, /value="SESSION_LOCK"/);
-  assert.match(dashboard, /id="sessionDwell"/);
+  assert.match(dashboard, /id="focusStatus"/);
+  assert.doesNotMatch(dashboard, /id="sessionFocus"|id="sessionDwell"/);
   assert.match(dashboard, /area\.hidden=mode==='MANUAL'/);
+  assert.match(dashboard, /session\.locked\?'unlock':'lock'/);
+  assert.match(dashboard, /session\.displayed\?' selected':''/);
+  assert.match(dashboard, /aria-label/);
+  assert.match(dashboard, /title=session\.locked\?'Release session lock':'Lock this session'/);
+  assert.match(dashboard, /id="endedSessionCards"/);
+  assert.match(dashboard, /id="clearEnded"/);
+  assert.match(dashboard, /api\('\/api\/v1\/sessions\/remove','POST'/);
+  assert.match(dashboard, /api\('\/api\/v1\/sessions\/clear-ended','POST'/);
   assert.match(dashboard, /api\('\/api\/v1\/session-focus','POST'/);
   assert.match(dashboard, /session\.pending_permission/);
   assert.match(dashboard, /session\.last_activity/);
@@ -61,5 +67,5 @@ test('active sessions expose separate focus controls and stay hidden in MANUAL m
 test('session focus adds no status timer or direct device polling', () => {
   assert.equal((dashboard.match(/setInterval\(/g) || []).length, 1);
   assert.doesNotMatch(dashboard, /api\('\/api\/v1\/(?:hello|state)'\).*session/i);
-  assert.match(dashboard, /focus_mode:'SESSION_LOCK'/);
+  assert.match(dashboard, /setSessionFocus\(session\.locked\?null:/);
 });

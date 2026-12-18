@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from lifecycle import (AgentLifecycleManager, FOCUS_PRIORITY, LifecycleEvent,
-                       SESSION_STALE_SECONDS)
+                       SESSION_RETENTION_SECONDS, SESSION_STALE_SECONDS)
 
 
 def ev(name, kind, session="s1", event_id=None, tool="", tool_id="", agent=""):
@@ -366,6 +366,25 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(manager.status()["session_focus"]["selected_session"],
                          {"source": "claude-code", "session_id": "cc-lock"})
 
+    def test_permission_override_falls_back_to_auto_when_locked_session_ends(self):
+        manager, _ = self.manager()
+        manager.configure("AUTO")
+        pending = {}
+        manager._permission_active = lambda: dict(pending)
+        manager.ingest(LifecycleEvent("claude-code", "cc-lock", "l1", "session_started",
+                                      "SessionStart", project_name="locked"))
+        manager.ingest(LifecycleEvent("codex", "cx-request", "r1", "session_started",
+                                      "SessionStart", project_name="request"))
+        manager.configure_focus(session={"source": "claude-code", "session_id": "cc-lock"})
+        pending.update(active=True, source="codex", lifecycle_session_id="cx-request")
+        self.assertEqual(manager.status()["session_focus"]["selected_session"]["source"], "codex")
+        manager.ingest(LifecycleEvent("claude-code", "cc-lock", "l-end", "session_ended", "SessionEnd"))
+        pending.clear()
+        status = manager.status()
+        self.assertEqual(status["session_focus"]["mode"], "AUTO_FOCUS")
+        self.assertEqual(status["session_focus"]["selected_session"],
+                         {"source": "codex", "session_id": "cx-request"})
+
     def test_lifecycle_dispatch_waits_for_active_permission_screen(self):
         sent = []
         permission = {}
@@ -431,7 +450,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(card["stale"])
         self.assertFalse(card["eligible"])
 
-    def test_focus_preference_persists_without_restoring_a_session_key(self):
+    def test_focus_lock_is_not_restored_after_restart_and_mode_is_derived(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "host.json"
             manager = AgentLifecycleManager(lambda state, timeout: {"ok": True, "state": state},
@@ -446,12 +465,103 @@ class LifecycleTests(unittest.TestCase):
                                              lambda: False, lambda: 1, mode_config_path=path)
             try:
                 focus = restored.status()["session_focus"]
-                self.assertEqual(focus["mode"], "SESSION_LOCK")
+                self.assertEqual(focus["mode"], "AUTO_FOCUS")
                 self.assertEqual(focus["dwell_ms"], 5000)
                 self.assertIsNone(focus["selected_session"])
                 self.assertIsNone(restored._locked_session)
+                preferences = json.loads(path.read_text(encoding="utf-8"))
+                self.assertNotIn("session_focus_mode", preferences)
             finally:
                 restored.close()
+
+    def test_session_lock_activation_transfer_release_and_termination(self):
+        manager, _ = self.manager()
+        manager.configure("AUTO")
+        manager.ingest(LifecycleEvent("claude-code", "cc-one", "one-start", "session_started",
+                                      "SessionStart", project_name="one"))
+        manager.ingest(LifecycleEvent("codex", "cx-two", "two-start", "session_started",
+                                      "SessionStart", project_name="two"))
+        manager.configure_focus(session={"source": "claude-code", "session_id": "cc-one"})
+        self.assertEqual(manager.status()["session_focus"]["mode"], "SESSION_LOCK")
+        manager.configure_focus(session={"source": "codex", "session_id": "cx-two"})
+        status = manager.status()
+        self.assertEqual(status["session_focus"]["selected_session"],
+                         {"source": "codex", "session_id": "cx-two"})
+        self.assertEqual(sum(card["locked"] for card in status["sessions"]), 1)
+        manager.configure_focus(session=None)
+        self.assertEqual(manager.status()["session_focus"]["mode"], "AUTO_FOCUS")
+        manager.configure_focus(session={"source": "codex", "session_id": "cx-two"})
+        manager.ingest(LifecycleEvent("codex", "cx-two", "two-end", "session_ended", "SessionEnd"))
+        self.assertEqual(manager.status()["session_focus"]["mode"], "AUTO_FOCUS")
+
+    def test_done_state_remains_active_until_session_end(self):
+        manager, _ = self.manager()
+        manager.ingest(ev("SessionStart", "session_started", "done", "done-start"))
+        manager.ingest(ev("Stop", "turn_finished", "done", "done-stop"))
+        status = manager.status()
+        self.assertEqual(len(status["sessions"]), 1)
+        self.assertEqual(status["sessions"][0]["state"], "DONE")
+        self.assertEqual(status["ended_sessions"], [])
+        manager.ingest(ev("SessionEnd", "session_ended", "done", "done-end"))
+        self.assertEqual(manager.status()["sessions"], [])
+        self.assertEqual(len(manager.status()["ended_sessions"]), 1)
+
+    def test_removing_ended_sessions_tombstones_delayed_events(self):
+        manager, _ = self.manager()
+        manager.ingest(ev("SessionStart", "session_started", "ended", "start-ended"))
+        manager.ingest(ev("SessionEnd", "session_ended", "ended", "end-ended"))
+        manager.ingest(ev("SessionStart", "session_started", "keep", "start-keep"))
+        result = manager.remove_ended_session("claude-code", "ended")
+        self.assertEqual(result["removed"], 1)
+        delayed = manager.ingest(ev("PreToolUse", "tool_started", "ended", "late-event",
+                                    tool="Bash", tool_id="late"))
+        self.assertIn("removed", delayed["ignored_reason"])
+        self.assertNotIn("ended", [card["session_id"] for card in manager.status()["ended_sessions"]])
+        self.assertIn("keep", [card["session_id"] for card in manager.status()["sessions"]])
+        with self.assertRaisesRegex(ValueError, "Only an ended"):
+            manager.remove_ended_session("claude-code", "keep")
+
+    def test_clear_ended_skips_permission_correlated_session(self):
+        manager, _ = self.manager()
+        manager.configure("AUTO")
+        pending = {"active": True, "source": "codex", "lifecycle_session_id": "cx-pending"}
+        manager._permission_active = lambda: dict(pending)
+        manager.ingest(LifecycleEvent("codex", "cx-pending", "p-start", "session_started",
+                                      "SessionStart", project_name="pending"))
+        manager.ingest(LifecycleEvent("codex", "cx-pending", "p-end", "session_ended", "SessionEnd"))
+        result = manager.clear_ended_sessions()
+        self.assertEqual(result["removed"], 0)
+        self.assertEqual(result["protected"], 1)
+        with self.assertRaisesRegex(ValueError, "active permission request"):
+            manager.remove_ended_session("codex", "cx-pending")
+        self.assertEqual(len(manager.status()["ended_sessions"]), 1)
+        self.assertTrue(manager.status()["ended_sessions"][0]["pending_permission"])
+
+    def test_clear_ended_respects_current_agent_filter(self):
+        manager, _ = self.manager()
+        manager.configure("AUTO")
+        for source, session_id in (("claude-code", "cc-end"), ("codex", "cx-end")):
+            manager.ingest(LifecycleEvent(source, session_id, session_id + "-start", "session_started",
+                                          "SessionStart", project_name="p"))
+            manager.ingest(LifecycleEvent(source, session_id, session_id + "-end", "session_ended",
+                                          "SessionEnd"))
+        manager.configure("CLAUDE_CODE")
+        result = manager.clear_ended_sessions()
+        self.assertEqual(result["removed"], 1)
+        self.assertEqual(manager.status()["ended_sessions"], [])
+        manager.configure("AUTO")
+        self.assertEqual([s["session_id"] for s in manager.status()["ended_sessions"]], ["cx-end"])
+
+    def test_retention_cleanup_removes_old_ended_record_and_tombstones_late_event(self):
+        manager, _ = self.manager()
+        manager.ingest(ev("SessionStart", "session_started", "retained", "retained-start"))
+        manager.ingest(ev("SessionEnd", "session_ended", "retained", "retained-end"))
+        with manager._condition:
+            manager._sessions[("claude-code", "retained")].last_seen -= SESSION_RETENTION_SECONDS + 1
+        self.assertEqual(manager.status()["ended_sessions"], [])
+        result = manager.ingest(ev("UserPromptSubmit", "turn_started", "retained", "retained-late"))
+        self.assertIn("removed", result["ignored_reason"])
+        self.assertEqual(manager.status()["sessions"], [])
 
     def test_usb_timeout_clears_pending_without_retries_until_new_event(self):
         attempts = []

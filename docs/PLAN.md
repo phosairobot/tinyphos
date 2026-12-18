@@ -104,11 +104,21 @@ Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware r
 
 ### M5.2 — Web session control
 
-- [x] Add Active Sessions cards with state eyes, agent/project/session labels, last activity, permission status and focus/lock state.
+- [x] Add session cards with state eyes, agent/project/session labels, last activity, permission status and device-confirmed focus.
 - [x] Add Auto Focus priority and deterministic tie-breaking, dwell-based anti-flicker and project-session lock with permission override/restore.
-- [x] Persist only focus mode and dwell preference; clear active and locked session identifiers at host restart.
+- [x] Derive Session Lock from one in-memory session key; lock icons activate, transfer and release it. Restart always begins in Auto Focus.
+- [x] Separate active and ended sessions; safely clear ended local records with tombstones for delayed hook events and automatic retention cleanup.
 - [x] Add authenticated web controls, regression tests and responsive desktop/mobile previews.
 - [ ] Physical session navigation and project-name rendering on the Wio are deferred; this milestone uses the existing state and agent identity protocol.
+
+### M5.2b — Session management UX simplification
+
+- [x] Replace focus selectors and session buttons with direct accessible lock/unlock icons and a read-only focus status.
+- [x] Show Active and Ended sessions separately; add safe per-session removal and Clear ended without affecting agent processes or history.
+- [x] Preserve active permission records, correlate temporary focus overrides and restore a surviving lock or Auto Focus after resolution.
+- [x] Update host API schema, dashboard previews, documentation and session/permission regression tests.
+- [ ] Verify or repair project approval registration for the exact canonical root where prompts should appear, then review native hook trust; the inspected request returned `PROJECT_NOT_INSTALLED` before USB dispatch despite connected firmware capabilities.
+- [ ] Project-owner physical validation remains required. Firmware upload is not required for this host-only change.
 
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 

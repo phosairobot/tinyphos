@@ -1062,16 +1062,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
                 return
             if self.path == "/api/v1/session-focus":
-                allowed = {"focus_mode", "session", "dwell_ms"}
-                if set(body) - allowed or not body:
-                    raise ValueError("session focus request has invalid fields")
+                if set(body) != {"session"}:
+                    raise ValueError("session focus request must contain session (or null to unlock)")
                 session = body.get("session")
                 if session is not None and (not isinstance(session, dict)
                         or set(session) != {"source", "session_id"}
                         or not all(isinstance(session[key], str) for key in session)):
                     raise ValueError("session must identify one available session")
-                result = lifecycle.configure_focus(body.get("focus_mode"), session,
-                                                   body.get("dwell_ms"))
+                result = lifecycle.configure_focus(session)
+                self._json(200, result)
+                return
+            if self.path == "/api/v1/sessions/remove":
+                if set(body) != {"source", "session_id"}:
+                    raise ValueError("session removal requires source and session_id")
+                result = lifecycle.remove_ended_session(body["source"], body["session_id"])
+                self._json(200, result)
+                return
+            if self.path == "/api/v1/sessions/clear-ended":
+                if body:
+                    raise ValueError("clearing ended sessions accepts an empty object")
+                result = lifecycle.clear_ended_sessions()
                 self._json(200, result)
                 return
             if self.path == "/api/v1/connect": result = bridge.connect(body.get("port", ""), body.get("timeout_seconds"))

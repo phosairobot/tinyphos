@@ -1,5 +1,26 @@
 # Release notes
 
+## M5.2b — Session management UX simplification
+
+**Host:** `0.17.0-session-management` (diagnostic schema 12)
+
+**Firmware:** unchanged (`0.9.5-nonblocking-review-notices`)
+
+**USB protocol:** unchanged
+
+Session focus now uses one lock icon on each active card. The focus indicator is derived from the valid in-memory lock; host restarts begin in Auto Focus. The dashboard separates active and ended sessions, highlights the ACK-confirmed session displayed on the Wio, and can clear only ended registry records. Removal leaves the agent process, project files and native history untouched. Tombstones reject delayed events for removed sessions. Active permission-correlated records are protected from removal.
+
+The permission delivery investigation found a project-registration mismatch in the inspected host: interactive approval was enabled and the connected Wio negotiated the required permission capabilities, but the latest Claude request ended as `PROJECT_NOT_INSTALLED`. The request's canonical project root was absent from the installed-project registry, so the host correctly abstained before USB dispatch and preserved Claude's native prompt. Verify or repair the project approval installation for the exact project root in Agent configuration; review native hook trust there as well. No firmware upload is required for this failure.
+
+### Automated verification
+
+- Python 3.11.6 host suite: **198 tests passed**; includes dashboard Node.js v22.11.0 regressions (**6 passed**).
+- Apple clang 17.0.0: all **10 firmware host-side C++ regression executables passed**.
+- PlatformIO Core 6.2.0 build: **PASS**, environment `seeed_wio_terminal`; Atmel SAM 6.3.1, Seeed Arduino framework 1.8.2+sha.28c4ac5, ARM GCC 7.2.1.
+- Firmware memory: **9,560 bytes RAM (4.9% of 196,608)** and **99,080 bytes Flash (19.5% of 507,904)**. No firmware source changed and no upload was performed.
+
+Physical session-focus and permission-screen validation remain with the project owner.
+
 ## M4.6 — Interactive Companion stable release
 
 **Host:** `0.15.0-web-agent-configuration`  

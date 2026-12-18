@@ -30,7 +30,7 @@ With Node.js 18 or newer, run the focused Control Center checks:
 node --test host/dashboard/test_dashboard.js
 ```
 
-These cover the production dashboard controls, single status polling, session focus, manual-mode visibility, and theme behavior.
+These cover the production dashboard controls, single status polling, lock-icon session focus, active/ended session management, manual-mode visibility, and theme behavior.
 
 ## Firmware host-side tests
 

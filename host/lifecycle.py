@@ -24,6 +24,7 @@ FOCUS_PRIORITY = {state: index for index, state in enumerate(FOCUS_STATES)}
 FOCUS_PRIORITY["SUCCESS"] = FOCUS_PRIORITY["DONE"]
 SESSION_STALE_SECONDS = 15 * 60
 SESSION_RETENTION_SECONDS = 24 * 60 * 60
+_FOCUS_UNCHANGED = object()
 
 
 def default_mode_config_path(system=None, environ=None, home=None):
@@ -50,13 +51,10 @@ def save_mode_preference(path, mode):
 
 def load_focus_preference(path):
     preferences = load_preferences(path)
-    focus_mode = preferences.get("session_focus_mode")
     dwell = preferences.get("session_focus_dwell_ms", 1200)
-    if focus_mode not in ("AUTO_FOCUS", "SESSION_LOCK"):
-        focus_mode = "AUTO_FOCUS"
     if type(dwell) is not int or not 0 <= dwell <= 10000:
         dwell = 1200
-    return focus_mode, dwell
+    return dwell
 
 
 @dataclass(frozen=True)
@@ -110,15 +108,16 @@ class AgentLifecycleManager:
         self._permission_active = permission_active or (lambda: False)
         self._condition = threading.Condition()
         self._sessions: dict[tuple[str, str], Session] = {}
+        self._retired_sessions: dict[tuple[str, str], float] = {}
         self._seen_ids: set[str] = set()
         self._seen_order = deque(maxlen=256)
         self._urgent: list[dict] = []
         self._overlay: dict | None = None
         self._mode_config_path = Path(mode_config_path) if mode_config_path else None
         self._mode = load_mode_preference(self._mode_config_path) if self._mode_config_path else "MANUAL"
-        self._focus_mode, self._focus_dwell_ms = (load_focus_preference(self._mode_config_path)
-                                                   if self._mode_config_path else ("AUTO_FOCUS", 1200))
-        # A focus preference is durable; the selected session never is.
+        self._focus_dwell_ms = (load_focus_preference(self._mode_config_path)
+                                if self._mode_config_path else 1200)
+        # A lock is always in-memory and is never restored after restart.
         self._locked_session = None
         self._auto_session = None
         self._auto_candidate = None
@@ -181,31 +180,24 @@ class AgentLifecycleManager:
                 self._condition.notify_all()
             return self.status()
 
-    def configure_focus(self, focus_mode=None, session=None, dwell_ms=None):
+    def configure_focus(self, session=_FOCUS_UNCHANGED, dwell_ms=None):
         with self._condition:
-            if focus_mode == "AUTO_FOCUS" and session is not None:
-                raise ValueError("a session can only be supplied when enabling Session Lock")
-            if focus_mode is not None:
-                if focus_mode not in ("AUTO_FOCUS", "SESSION_LOCK"):
-                    raise ValueError("focus_mode must be AUTO_FOCUS or SESSION_LOCK")
-                if focus_mode == "SESSION_LOCK" and session is None and self._locked_session is None:
-                    raise ValueError("Select a session before enabling Session Lock")
-                self._focus_mode = focus_mode
-                if focus_mode == "AUTO_FOCUS":
-                    self._locked_session = None
             if dwell_ms is not None:
                 if type(dwell_ms) is not int or not 0 <= dwell_ms <= 10000:
                     raise ValueError("dwell_ms must be an integer from 0 to 10000")
                 self._focus_dwell_ms = dwell_ms
-            if session is not None:
+            if session is not _FOCUS_UNCHANGED and session is not None:
+                if not isinstance(session, dict) or set(session) != {"source", "session_id"}:
+                    raise ValueError("session must identify one available session")
                 source, session_id = session.get("source"), session.get("session_id")
                 key = (source, session_id)
                 if key not in self._sessions or not self._session_eligible(self._sessions[key], time.monotonic()):
                     raise ValueError("That session is no longer available for focus")
                 self._locked_session = key
-                self._focus_mode = "SESSION_LOCK"
+            elif session is None:
+                self._locked_session = None
             if self._mode_config_path:
-                update_preferences(self._mode_config_path, session_focus_mode=self._focus_mode,
+                update_preferences(self._mode_config_path,
                                    session_focus_dwell_ms=self._focus_dwell_ms)
             self._drop_ineligible_lock()
             self._reselect(time.monotonic())
@@ -248,6 +240,18 @@ class AgentLifecycleManager:
                 self._condition.notify_all()
                 return dict(record)
 
+            key = (event.source, event.session_id)
+            retired_until = self._retired_sessions.get(key, 0)
+            if retired_until > now:
+                record["desired_state"] = self._desired
+                record["ignored_reason"] = "This ended session was removed from the session list"
+                record["complete"] = True
+                self._log_lifecycle(event, self._desired, self._desired,
+                                    "ignored: removed session tombstone")
+                self._condition.notify_all()
+                return dict(record)
+            self._retired_sessions.pop(key, None)
+
             if diagnostic:
                 # Exercise the same event mapping and USB worker without
                 # leaving a synthetic Claude session in the real aggregation.
@@ -271,7 +275,6 @@ class AgentLifecycleManager:
                 self._condition.notify_all()
                 return dict(record)
 
-            key = (event.source, event.session_id)
             session = self._sessions.get(key)
             if session is None:
                 project_name = event.project_name or "Project"
@@ -543,6 +546,7 @@ class AgentLifecycleManager:
         with self._condition:
             self._confirmed = state
             self._confirmed_agent = agent if isinstance(agent, str) else None
+            self._confirmed_selection = None
             self._last_result = f"CONFIRMED {state}"
             self._condition.notify_all()
 
@@ -553,7 +557,8 @@ class AgentLifecycleManager:
             self._reselect(now)
             self._desired = self._effective_state(now)
             pending_permission = self._permission_details()
-            sessions = self._session_cards(now, pending_permission)
+            sessions, ended_sessions = self._session_cards(now, pending_permission)
+            displayed = self._confirmed_selection if not pending_permission.get("active") else None
             return {
                 "host_version": HOST_VERSION,
                 "mode": self._mode,
@@ -563,6 +568,8 @@ class AgentLifecycleManager:
                 "integration_state": self._integration_state,
                 "desired_state": self._desired,
                 "desired_agent": self._effective_agent(time.monotonic()),
+                "displayed_session": ({"source": displayed[0], "session_id": displayed[1]}
+                                      if displayed else None),
                 "confirmed_state": self._confirmed,
                 "confirmed_agent": self._confirmed_agent,
                 "pending_state": self._pending,
@@ -570,6 +577,7 @@ class AgentLifecycleManager:
                 "last_event": self._last_event,
                 "active_sessions": sum(1 for session in self._sessions.values() if session.active),
                 "sessions": sessions if self._mode != "MANUAL" else [],
+                "ended_sessions": ended_sessions if self._mode != "MANUAL" else [],
                 "session_focus": self._focus_status(),
                 "last_command_result": self._last_result,
                 "last_error": self._last_error,
@@ -599,22 +607,25 @@ class AgentLifecycleManager:
     def _focus_status(self):
         now = time.monotonic()
         selected = self._selected_session(now)
-        return {"mode": self._focus_mode, "dwell_ms": self._focus_dwell_ms,
+        locked = self._locked_session is not None and self._session_eligible(
+            self._sessions.get(self._locked_session), now)
+        return {"mode": "SESSION_LOCK" if locked else "AUTO_FOCUS",
+                "dwell_ms": self._focus_dwell_ms,
                 "selected_session": ({"source": selected[0], "session_id": selected[1]}
                                      if selected else None),
-                "locked": bool(self._focus_mode == "SESSION_LOCK" and self._locked_session),
+                "locked": bool(locked),
                 "permission_override": bool(self._permission_details().get("active"))}
 
     def _session_cards(self, now, pending):
         pending_id = pending.get("lifecycle_session_id") or pending.get("session_id")
         pending_source = pending.get("source")
-        cards = []
+        active_cards, ended_cards = [], []
         for (source, session_id), session in self._sessions.items():
             if not self._source_enabled(source):
                 continue
             state = self._session_display_state(session, now)
             stale = session.active and now - session.last_seen > SESSION_STALE_SECONDS
-            cards.append({"source": source, "session_id": session_id,
+            card = {"source": source, "session_id": session_id,
                           "agent": self._source_identity(source),
                           "project": session.project_name, "label": session.display_label,
                           "state": state, "last_activity": session.last_activity,
@@ -622,17 +633,21 @@ class AgentLifecycleManager:
                               and (not pending_source or pending_source == source)
                               and pending_id in (session_id,))),
                           "stale": stale, "terminated": not session.active,
-                          "eligible": self._session_eligible(session, now)})
+                          "eligible": self._session_eligible(session, now)}
+            (active_cards if session.active else ended_cards).append(card)
         selected = self._selected_session(now)
-        for card in cards:
+        displayed = self._confirmed_selection if not pending.get("active") else None
+        for card in active_cards + ended_cards:
             card["selected"] = (card["source"], card["session_id"]) == selected
-            card["locked"] = self._focus_mode == "SESSION_LOCK" and \
-                             (card["source"], card["session_id"]) == self._locked_session
-        cards.sort(key=lambda card: (card["project"].casefold(), card["agent"], card["label"]))
-        return cards
+            card["displayed"] = (card["source"], card["session_id"]) == displayed
+            card["locked"] = (card["source"], card["session_id"]) == self._locked_session
+        sort_key = lambda card: (card["project"].casefold(), card["agent"], card["label"])
+        active_cards.sort(key=sort_key)
+        ended_cards.sort(key=sort_key)
+        return active_cards, ended_cards
 
     def _session_eligible(self, session, now):
-        return (self._mode != "MANUAL" and session.active
+        return (session is not None and self._mode != "MANUAL" and session.active
                 and self._source_enabled(session.source)
                 and now - session.last_seen <= SESSION_STALE_SECONDS)
 
@@ -669,15 +684,11 @@ class AgentLifecycleManager:
             key = (source, session_id)
             if key in self._sessions and self._session_eligible(self._sessions[key], now):
                 return key
-        if self._focus_mode == "SESSION_LOCK":
-            if self._locked_session in self._sessions and self._session_eligible(
-                    self._sessions[self._locked_session], now):
-                return self._locked_session
-            if self._locked_session is not None:
-                self._locked_session = None
-                self._focus_mode = "AUTO_FOCUS"
-                if self._mode_config_path:
-                    update_preferences(self._mode_config_path, session_focus_mode=self._focus_mode)
+        if self._locked_session in self._sessions and self._session_eligible(
+                self._sessions[self._locked_session], now):
+            return self._locked_session
+        if self._locked_session is not None:
+            self._locked_session = None
         candidates = self._candidate_sessions(now)
         candidate = candidates[0] if candidates else None
         current = self._auto_session
@@ -707,9 +718,6 @@ class AgentLifecycleManager:
             session = self._sessions.get(self._locked_session)
             if not session or not self._session_eligible(session, time.monotonic()):
                 self._locked_session = None
-                self._focus_mode = "AUTO_FOCUS"
-                if self._mode_config_path:
-                    update_preferences(self._mode_config_path, session_focus_mode=self._focus_mode)
 
     def _reselect(self, now):
         self._selected_session(now)
@@ -719,7 +727,63 @@ class AgentLifecycleManager:
         expired = [key for key, session in self._sessions.items()
                    if session.last_seen < cutoff]
         for key in expired:
-            self._sessions.pop(key, None)
+            if not self._permission_matches_session(key):
+                self._remove_session(key, now)
+        for key, expiry in list(self._retired_sessions.items()):
+            if expiry <= now:
+                self._retired_sessions.pop(key, None)
+
+    def remove_ended_session(self, source, session_id):
+        with self._condition:
+            if not isinstance(source, str) or not isinstance(session_id, str):
+                raise ValueError("source and session_id are required")
+            key = (source, session_id)
+            session = self._sessions.get(key)
+            if session is None or session.active:
+                raise ValueError("Only an ended session can be removed")
+            if self._permission_matches_session(key):
+                raise ValueError("This session has an active permission request and cannot be removed")
+            self._remove_session(key, time.monotonic())
+            now = time.monotonic()
+            self._reselect(now)
+            self._condition.notify_all()
+            return {"removed": 1, "session_focus": self._focus_status()}
+
+    def clear_ended_sessions(self):
+        with self._condition:
+            now = time.monotonic()
+            removed = 0
+            protected = 0
+            for key, session in list(self._sessions.items()):
+                if session.active or not self._source_enabled(session.source):
+                    continue
+                if self._permission_matches_session(key):
+                    protected += 1
+                    continue
+                self._remove_session(key, now)
+                removed += 1
+            self._reselect(now)
+            self._condition.notify_all()
+            return {"removed": removed, "protected": protected,
+                    "session_focus": self._focus_status()}
+
+    def _permission_matches_session(self, key):
+        pending = self._permission_details()
+        if not pending.get("active"):
+            return False
+        source = pending.get("source")
+        session_id = pending.get("lifecycle_session_id") or pending.get("session_id")
+        if not session_id:
+            return True
+        return (source in (None, key[0])) and session_id == key[1]
+
+    def _remove_session(self, key, now):
+        self._sessions.pop(key, None)
+        self._retired_sessions[key] = now + SESSION_RETENTION_SECONDS
+        while len(self._retired_sessions) > 1024:
+            self._retired_sessions.pop(next(iter(self._retired_sessions)))
+        if self._locked_session == key:
+            self._locked_session = None
 
     def _effective_agent(self, now):
         key = self._selected_session(now)
