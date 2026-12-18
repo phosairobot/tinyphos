@@ -103,30 +103,30 @@ The optional adapters run on your computer and send allowlisted lifecycle metada
 
 ### Use the Control Center
 
-Run **Start**, refresh devices if needed, select the Wio Terminal and press **Connect**. The dashboard shows the connection, firmware compatibility, agent readiness and current activity. Use **Agent configuration** to choose a project folder or enter its absolute path, install or repair lifecycle hooks, verify them, or remove only tinyPhos entries. Optional project approval hooks are installed separately; their approval switches remain off until enabled. Global lifecycle changes and removals require confirmation. Choose a mode:
+Run **Start**, refresh devices if needed, select the Wio Terminal and press **Connect**. The dashboard shows the connection, firmware compatibility, control mode, active sessions and permission status. Open **Settings** with the gear in the header to configure Claude Code or Codex. Choose project or global lifecycle scope, select a project folder or enter its absolute path, then verify, install, repair or uninstall hooks. Project approval hooks and their independent enable switches are also in Settings. Global changes and removals require confirmation. Choose a mode:
 
 - **MANUAL** — Explore expressions and control the device from the dashboard.
 - **CLAUDE CODE** — Let tinyPhos respond to Claude Code activity.
 - **CODEX** — Let tinyPhos respond to Codex activity.
 - **AUTO** — Accept activity from both agents and coordinate simultaneous sessions.
 
-Manual expression controls appear only in MANUAL mode. The **Interactive approval** section has separate Claude Code and Codex switches; each stays off until enabled. Permission notices appear in the dashboard while active and ask you to review the request on your computer.
+Manual expression controls appear only in MANUAL mode. **Settings** has separate Claude Code and Codex interactive approval switches; each stays off until enabled. Permission notices and active interactive requests appear in the dashboard and identify when review is needed.
 
 In CLAUDE CODE, CODEX and AUTO modes, **Sessions** separates active and ended agent sessions, including multiple sessions in the same project. Auto Focus chooses the most relevant session. Use the lock icon on an active card to lock it, transfer the lock, or release it; Session Lock is derived from the current in-memory lock and is never restored after a host restart. The highlighted card identifies the session confirmed as displayed on the Wio. Permission screens may temporarily take focus; the lock resumes when the request resolves if that session is still eligible. DONE and SUCCESS end a turn, not its agent session. Trash and **Clear ended** remove only ended records from tinyPhos; they do not stop agents or delete project files or agent history. A session with an active permission request cannot be removed. Session controls are hidden in MANUAL mode.
 
-Lifecycle hooks must be installed for each project that should report activity, or configured globally through **Agent configuration**. Review native hook trust in Claude Code or Codex after installation. Interactive permission hooks are project-specific, remain disabled until enabled, and require a compatible connected Wio. If an agent keeps showing its native permission prompt without a Wio screen, verify or repair the approval registration for that project's exact folder, review native hook trust, and confirm interactive approval is enabled.
+Lifecycle hooks must be installed for each project that should report activity, or configured globally through **Settings**. Hook installation verification confirms local settings and runtime project registration; it does not confirm that Claude Code or Codex trusts or runs a hook. Follow the selected agent’s native trust workflow when prompted. Interactive permission hooks are project-specific, remain disabled until enabled in Settings, and require a compatible connected Wio. If an agent keeps showing its native permission prompt without a Wio screen, check the project approval hook and runtime registration in Settings, then confirm approval is enabled.
 
 Use the theme switch in the top right to choose light or dark appearance. If connection or firmware checks fail, the dashboard displays the reported issue below the controls. Use **Stop** when you are finished. The host does not install a background service or start automatically at login.
 
-Dashboard preview (desktop and mobile): [desktop](docs/previews/control-center-m5.2-desktop.svg) · [mobile](docs/previews/control-center-m5.2-mobile.svg).
+Dashboard preview (desktop and mobile): [desktop](docs/previews/control-center-m5.2f-desktop.svg) · [mobile](docs/previews/control-center-m5.2f-mobile.svg).
 
-Agent hook setup is managed from **Agent configuration** in the local Control Center. See [Claude Code setup](docs/CLAUDE_CODE_SETUP.md) and [Codex setup](docs/CODEX_SETUP.md) for project/global lifecycle setup, optional project approval hooks, verification, repair and removal. The standalone `setup.py` and platform launchers remain available as alternatives and recovery tools.
+Agent hook setup is managed from **Settings** in the local Control Center. See [Claude Code setup](docs/CLAUDE_CODE_SETUP.md) and [Codex setup](docs/CODEX_SETUP.md) for project/global lifecycle setup, optional project approval hooks, verification, repair and removal. The standalone `setup.py` and platform launchers remain available as alternatives and recovery tools.
 
-After hook installation, review and trust the hook in Claude Code or Codex using its native trust workflow. tinyPhos reports **Trust Review Required** until verification can confirm the local settings; it never grants trust or changes approval or sandbox policies. `python3 setup.py` and the platform launchers remain available as setup and recovery alternatives.
+After hook installation, review and trust the hook in Claude Code or Codex using its native trust workflow. Settings distinguishes installed and verified local configuration from native trust, which tinyPhos cannot verify. Confirmed configuration problems such as missing runtime registration are shown separately with repair guidance. tinyPhos never grants trust or changes approval or sandbox policies. `python3 setup.py` and the platform launchers remain available as setup and recovery alternatives.
 
-![tinyPhos Control Center desktop preview](docs/previews/control-center-m5.2-desktop.svg)
+![tinyPhos Control Center desktop preview](docs/previews/control-center-m5.2f-desktop.svg)
 
-![tinyPhos Control Center mobile preview](docs/previews/control-center-m5.2-mobile.svg)
+![tinyPhos Control Center mobile preview](docs/previews/control-center-m5.2f-mobile.svg)
 
 For motion, controls and mute, see [Physical controls](docs/HARDWARE_CONTROLS.md). For setup and troubleshooting, see [Claude Code setup](docs/CLAUDE_CODE_SETUP.md), [Codex setup](docs/CODEX_SETUP.md) and [USB setup](docs/USB_SETUP.md).
 

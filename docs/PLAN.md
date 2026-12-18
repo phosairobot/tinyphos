@@ -120,6 +120,14 @@ Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware r
 - [ ] Verify or repair project approval registration for the exact canonical root where prompts should appear, then review native hook trust; the inspected request returned `PROJECT_NOT_INSTALLED` before USB dispatch despite connected firmware capabilities.
 - [ ] Project-owner physical validation remains required. Firmware upload is not required for this host-only change.
 
+### M5.2f — Control Center settings simplification
+
+- [x] Remove redundant Agent Activity from the main dashboard while retaining device, mode, sessions and active permission status.
+- [x] Move Claude Code and Codex hook management into an accessible Settings dialog with agent tabs and project/global scope controls.
+- [x] Show local hook installation separately from project runtime registration; show native trust guidance without persistent trust warnings on the dashboard.
+- [x] Refresh desktop/mobile previews and setup documentation; retain authenticated configuration APIs and a single status poll.
+- [x] Run all host and dashboard automated tests; firmware remains unchanged.
+
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 
 - [x] Support MANUAL, CLAUDE CODE, CODEX and AUTO modes through one host bridge and one USB connection.

@@ -119,6 +119,9 @@ class AgentConfigurationTests(unittest.TestCase):
                                             str(self.project), interpreter=sys.executable)
         self.assertTrue(result["verified"])
         self.assertEqual(result["status"], "Trust Review Required")
+        configured = config.configuration_status(preference_path=self.preferences)
+        row = next(item for item in configured["projects"] if item["path"] == str(self.project.resolve()))
+        self.assertTrue(row["integrations"]["claude_code"]["approval"]["runtime_registered"])
         settings = json.loads((self.project / ".claude" / "settings.local.json").read_text())
         self.assertIn("PermissionRequest", settings["hooks"])
         set_enabled.assert_not_called()
@@ -134,6 +137,9 @@ class AgentConfigurationTests(unittest.TestCase):
                                             str(self.project), interpreter=sys.executable)
         self.assertEqual(result["status"], "Trust Review Required")
         self.assertTrue(result["verified"])
+        configured = config.configuration_status(preference_path=self.preferences)
+        row = next(item for item in configured["projects"] if item["path"] == str(self.project.resolve()))
+        self.assertTrue(row["integrations"]["codex"]["approval"]["runtime_registered"])
         set_enabled.assert_not_called()
 
     def test_global_changes_and_all_uninstalls_require_explicit_confirmation(self):

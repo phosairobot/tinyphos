@@ -462,9 +462,14 @@ def configuration_status(interpreter=None, preference_path=None):
                 if feature in _FEATURES:
                     key = f"{provider}:project:{project}"
                     try:
-                        integrations[provider][feature] = _feature_status(
+                        feature_status = _feature_status(
                             provider, feature, "project", project, interpreter, events.get(key, ()),
                             preference_path)
+                        if feature == "approval":
+                            source = "claude-code" if provider == "claude_code" else "codex"
+                            feature_status["runtime_registered"] = project_is_registered(
+                                project, source, preference_path)
+                        integrations[provider][feature] = feature_status
                     except (OSError, ValueError):
                         integrations[provider][feature] = {
                             "status": "Update Required", "verified": False,

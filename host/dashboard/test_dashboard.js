@@ -17,6 +17,10 @@ test('default dashboard keeps only the end-user controls', () => {
   assert.match(dashboard, /\$\('manualPanel'\)\.hidden=mode!=='MANUAL'/);
   assert.match(dashboard, /claudeApprovalToggle/);
   assert.match(dashboard, /codexApprovalToggle/);
+  const mainDashboard = dashboard.split('<dialog id="settingsDialog"')[0];
+  assert.doesNotMatch(mainDashboard, /Agent activity|Trust review required|Trust Review Required/);
+  assert.match(mainDashboard, /id="permissionActivity"/);
+  assert.match(mainDashboard, /id="settingsButton"/);
 });
 
 test('one status poll carries approval and notification summaries', () => {
@@ -26,7 +30,7 @@ test('one status poll carries approval and notification summaries', () => {
   assert.match(dashboard, /status\.claude_interactive_approval/);
   assert.match(dashboard, /status\.codex_interactive_approval/);
   assert.doesNotMatch(dashboard, /permission-demo/);
-  assert.match(dashboard, /PROJECT_NOT_INSTALLED:'Select this project in Agent Configuration and install its Approval hook\.'/);
+  assert.match(dashboard, /PROJECT_NOT_INSTALLED:'Open Settings, select this project, and install or repair its Approval hook\.'/);
 });
 
 test('theme remains accessible and persistent', () => {
@@ -36,11 +40,22 @@ test('theme remains accessible and persistent', () => {
 });
 
 test('agent configuration uses the authenticated host picker and explicit confirmations', () => {
-  assert.match(dashboard, /id="agentConfiguration"/);
+  assert.match(dashboard, /<dialog id="settingsDialog"/);
+  assert.match(dashboard, /role="tablist"/);
+  assert.match(dashboard, /aria-controls="claudeSettingsPanel"/);
+  assert.match(dashboard, /aria-controls="codexSettingsPanel"/);
+  assert.match(dashboard, /data-settings-scope="project"/);
+  assert.match(dashboard, /data-settings-scope="global"/);
   assert.match(dashboard, /api\('\/api\/v1\/agent-configuration\/project-picker','POST',\{\}\)/);
   assert.match(dashboard, /window\.confirm/);
   assert.match(dashboard, /data-agent-action="claude_code:approval:project:install"/);
   assert.match(dashboard, /data-agent-action="codex:approval:project:install"/);
+  assert.match(dashboard, /data-agent-action="claude_code:lifecycle:project:repair"/);
+  assert.match(dashboard, /data-agent-action="codex:lifecycle:global:uninstall"/);
+  assert.match(dashboard, /Runtime registration:/);
+  assert.match(dashboard, /settingsDialog\.showModal\(\)/);
+  assert.match(dashboard, /settingsDialog\.addEventListener\('close'/);
+  assert.match(dashboard, /ArrowLeft.*ArrowRight.*Home.*End/);
   assert.doesNotMatch(dashboard, /type="file"/);
 });
 

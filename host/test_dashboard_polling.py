@@ -33,7 +33,13 @@ class DashboardPollingTests(unittest.TestCase):
         self.assertNotIn('data-session-id', dashboard)
         self.assertIn("setInterval(refreshStatus,1500)", dashboard)
         self.assertNotIn("setInterval(pollPermission", dashboard)
-        self.assertIn('id="agentConfiguration"', dashboard)
+        self.assertIn('<dialog id="settingsDialog"', dashboard)
+        self.assertNotIn('<h2>Agent activity</h2>', dashboard)
+        self.assertIn('id="permissionActivity"', dashboard)
+        self.assertIn('id="settingsButton"', dashboard)
+        main_dashboard = dashboard.split('<dialog id="settingsDialog"', 1)[0]
+        self.assertNotIn('Trust review required', main_dashboard)
+        self.assertNotIn('Trust Review Required', main_dashboard)
         self.assertIn("/api/v1/agent-configuration/project-picker", dashboard)
         self.assertIn("window.confirm", dashboard)
         self.assertIn("data-agent-action=", dashboard)
@@ -54,8 +60,8 @@ class DashboardPollingTests(unittest.TestCase):
         self.assertIn('"/api/v1/codex-interactive-approval"', bridge)
         self.assertIn('"/api/v1/codex-permission"', bridge)
         self.assertIn('id="codexApprovalToggle"', dashboard)
-        self.assertIn("renderApproval('codex',status.codex_interactive_approval||{},'Codex')", dashboard)
-        self.assertIn("PROJECT_NOT_INSTALLED:'Select this project in Agent Configuration and install its Approval hook.'", dashboard)
+        self.assertIn("renderApproval('codex',codexApproval,'Codex')", dashboard)
+        self.assertIn("PROJECT_NOT_INSTALLED:'Open Settings, select this project, and install or repair its Approval hook.'", dashboard)
 
 
 if __name__ == "__main__":

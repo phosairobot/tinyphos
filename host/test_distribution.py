@@ -24,6 +24,8 @@ class DistributionTests(unittest.TestCase):
             "host/host_version.py",
             "include/AgentIdentity.h", "src/graphics/AgentDisplay.cpp",
             "docs/previews/emotional-eyes-0.8.1.png", "docs/previews/agent-display-0.9.0.png",
+            "docs/previews/control-center-m5.2f-desktop.svg",
+            "docs/previews/control-center-m5.2f-mobile.svg",
             "test/test_agent_display.cpp", "test/test_eye_expressions.cpp",
             "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "assets/tinyphos-banner.svg",
             "assets/eyes/offline.svg", "assets/eyes/idle.svg", "assets/eyes/thinking.svg",
