@@ -8,7 +8,7 @@ const path = require('node:path');
 const dashboard = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 
 test('default dashboard keeps only the end-user controls', () => {
-  for (const hidden of ['testClaudeEvent', 'testCodexEvent', 'permissionCreate', 'usb_queue_depth', 'request_id', 'session_id', 'ACK timeout', 'TX log']) {
+  for (const hidden of ['testClaudeEvent', 'testCodexEvent', 'permissionCreate', 'usb_queue_depth', 'request_id', 'ACK timeout', 'TX log']) {
     assert.equal(dashboard.includes(hidden), false, `${hidden} must stay out of the default dashboard`);
   }
   for (const mode of ['MANUAL', 'CLAUDE_CODE', 'CODEX', 'AUTO']) {
@@ -41,4 +41,25 @@ test('agent configuration uses the authenticated host picker and explicit confir
   assert.match(dashboard, /data-agent-action="claude_code:approval:project:install"/);
   assert.match(dashboard, /data-agent-action="codex:approval:project:install"/);
   assert.doesNotMatch(dashboard, /type="file"/);
+});
+
+test('active sessions expose separate focus controls and stay hidden in MANUAL mode', () => {
+  assert.match(dashboard, /id="activeSessions" hidden/);
+  assert.match(dashboard, /id="sessionFocus"/);
+  assert.match(dashboard, /value="AUTO_FOCUS"/);
+  assert.match(dashboard, /value="SESSION_LOCK"/);
+  assert.match(dashboard, /id="sessionDwell"/);
+  assert.match(dashboard, /area\.hidden=mode==='MANUAL'/);
+  assert.match(dashboard, /api\('\/api\/v1\/session-focus','POST'/);
+  assert.match(dashboard, /session\.pending_permission/);
+  assert.match(dashboard, /session\.last_activity/);
+  assert.match(dashboard, /sessionEyes\(session\.state\)/);
+  assert.doesNotMatch(dashboard, /data-session-id/);
+  assert.doesNotMatch(dashboard, /textContent=`[^`]*session\.session_id/);
+});
+
+test('session focus adds no status timer or direct device polling', () => {
+  assert.equal((dashboard.match(/setInterval\(/g) || []).length, 1);
+  assert.doesNotMatch(dashboard, /api\('\/api\/v1\/(?:hello|state)'\).*session/i);
+  assert.match(dashboard, /focus_mode:'SESSION_LOCK'/);
 });

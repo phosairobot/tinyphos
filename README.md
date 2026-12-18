@@ -112,17 +112,19 @@ Run **Start**, refresh devices if needed, select the Wio Terminal and press **Co
 
 Manual expression controls appear only in MANUAL mode. The **Interactive approval** section has separate Claude Code and Codex switches; each stays off until enabled. Permission notices appear in the dashboard while active and ask you to review the request on your computer.
 
+In CLAUDE CODE, CODEX and AUTO modes, **Active sessions** shows each recent agent session separately, including sessions in the same project. **Auto Focus** chooses the most relevant session using permission, error, notification and lifecycle priority, with a configurable switch delay. Choose **Session Lock** by pressing **Focus** on a card; a physical permission request can temporarily take over and the locked session resumes afterward. Focus preferences and switch delay are stored locally, while session identifiers and current session activity are not restored after restarting the host. Session controls are hidden in MANUAL mode.
+
 Use the theme switch in the top right to choose light or dark appearance. If connection or firmware checks fail, the dashboard displays the reported issue below the controls. Use **Stop** when you are finished. The host does not install a background service or start automatically at login.
 
-Dashboard preview (desktop and mobile): [desktop](docs/previews/control-center-m4.5b-desktop.svg) · [mobile](docs/previews/control-center-m4.5b-mobile.svg).
+Dashboard preview (desktop and mobile): [desktop](docs/previews/control-center-m5.2-desktop.svg) · [mobile](docs/previews/control-center-m5.2-mobile.svg).
 
 Agent hook setup is managed from **Agent configuration** in the local Control Center. See [Claude Code setup](docs/CLAUDE_CODE_SETUP.md) and [Codex setup](docs/CODEX_SETUP.md) for project/global lifecycle setup, optional project approval hooks, verification, repair and removal. The standalone `setup.py` and platform launchers remain available as alternatives and recovery tools.
 
 After hook installation, review and trust the hook in Claude Code or Codex using its native trust workflow. tinyPhos reports **Trust Review Required** until verification can confirm the local settings; it never grants trust or changes approval or sandbox policies. `python3 setup.py` and the platform launchers remain available as setup and recovery alternatives.
 
-![tinyPhos Control Center desktop preview](docs/previews/control-center-m4.5b-desktop.svg)
+![tinyPhos Control Center desktop preview](docs/previews/control-center-m5.2-desktop.svg)
 
-![tinyPhos Control Center mobile preview](docs/previews/control-center-m4.5b-mobile.svg)
+![tinyPhos Control Center mobile preview](docs/previews/control-center-m5.2-mobile.svg)
 
 For motion, controls and mute, see [Physical controls](docs/HARDWARE_CONTROLS.md). For setup and troubleshooting, see [Claude Code setup](docs/CLAUDE_CODE_SETUP.md), [Codex setup](docs/CODEX_SETUP.md) and [USB setup](docs/USB_SETUP.md).
 

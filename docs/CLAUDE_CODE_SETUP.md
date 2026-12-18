@@ -1,6 +1,6 @@
 # Claude Code Integration Setup
 
-Host version: `0.15.0-web-agent-configuration`. The supported agent-display firmware baseline is `0.9.0-agent-display`; firmware `0.8.1` remains compatible with state control and does not display agent identities.
+Host version: `0.16.0-multi-session-manager`. The supported agent-display firmware baseline is `0.9.0-agent-display`; firmware `0.8.1` remains compatible with state control and does not display agent identities.
 
 ## Compatibility
 

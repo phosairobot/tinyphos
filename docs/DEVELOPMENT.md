@@ -22,6 +22,16 @@ python3 -m unittest discover -s host -p 'test_*.py' -v
 
 On Windows PowerShell, use `py -3 -m unittest discover -s host -p "test_*.py" -v`.
 
+## Dashboard regression tests
+
+With Node.js 18 or newer, run the focused Control Center checks:
+
+```bash
+node --test host/dashboard/test_dashboard.js
+```
+
+These cover the production dashboard controls, single status polling, session focus, manual-mode visibility, and theme behavior.
+
 ## Firmware host-side tests
 
 The hardware-independent C++ tests use a compiler with C++11 support. The following commands match the repository tests; output binaries are written under `/tmp` on macOS/Linux:

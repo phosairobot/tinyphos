@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 class DashboardPollingTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js is optional for host-only installations")
     def test_dashboard_regressions(self):
+        version = subprocess.run([shutil.which("node"), "--version"], capture_output=True,
+                                 text=True, timeout=5).stdout.lstrip("v").split(".")
+        if not version or int(version[0]) < 18:
+            self.skipTest("Node.js 18+ is required for the built-in dashboard test runner")
         result = subprocess.run(
             [shutil.which("node"), "--test", str(ROOT / "host" / "dashboard" / "test_dashboard.js")],
             cwd=ROOT, capture_output=True, text=True, timeout=15,
@@ -21,8 +25,12 @@ class DashboardPollingTests(unittest.TestCase):
         self.assertIn('self.path == "/api/v1/status"', bridge)
         self.assertIn('self.path == "/api/v1/permission-demo"', bridge)
         self.assertNotIn('<script src="/dashboard/polling.js"></script>', dashboard)
-        for internal in ('testClaudeEvent', 'testCodexEvent', 'permissionCreate', 'usb_queue_depth', 'request_id', 'session_id'):
+        for internal in ('testClaudeEvent', 'testCodexEvent', 'permissionCreate', 'usb_queue_depth', 'request_id'):
             self.assertNotIn(internal, dashboard)
+        # Session aliases travel only as opaque focus correlation values; the
+        # dashboard never renders them as text or writes them to DOM attributes.
+        self.assertNotIn('textContent=session.session_id', dashboard)
+        self.assertNotIn('data-session-id', dashboard)
         self.assertIn("setInterval(refreshStatus,1500)", dashboard)
         self.assertNotIn("setInterval(pollPermission", dashboard)
         self.assertIn('id="agentConfiguration"', dashboard)

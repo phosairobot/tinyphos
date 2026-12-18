@@ -78,12 +78,15 @@ class PermissionApprovalManager:
         with self._condition:
             pending = self._active if self._active and self._active.get("source") == source else None
             result = dict(self._last_by_source.get(source, {"outcome": "NONE", "request_id": None,
-                "session_id": None, "description": None, "operation": None, "project": None,
+                "session_id": None, "lifecycle_session_id": None, "source": source,
+                "description": None, "operation": None, "project": None,
                 "review_only": False, "started_at": None, "duration_ms": None}))
             if pending:
                 result.update({
                     "outcome": "PENDING", "request_id": pending["request_id"],
                     "session_id": pending["session_id"], "description": pending["description"],
+                    "lifecycle_session_id": pending.get("lifecycle_session_id"),
+                    "source": pending.get("source"),
                     "operation": pending["operation"], "project": pending["project"],
                     "review_only": pending.get("review_only", False),
                     "started_at": pending["started_at"],
@@ -108,6 +111,15 @@ class PermissionApprovalManager:
                 "pending_agent": self._active.get("agent") if self._active else None,
             })
             return result
+
+    def active_request(self):
+        """Return only the current physical request correlation for display focus."""
+        with self._condition:
+            if self._active is None:
+                return {}
+            return {"active": True, "source": self._active.get("source"),
+                    "session_id": self._active.get("session_id"),
+                    "lifecycle_session_id": self._active.get("lifecycle_session_id")}
 
     def process(self, request):
         source = request.get("source") if isinstance(request, dict) else None

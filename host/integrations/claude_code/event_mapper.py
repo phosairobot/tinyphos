@@ -9,7 +9,7 @@ from .compat import BASE_SUPPORTED_EVENTS
 
 
 ALLOWED_FIELDS = {"source", "session_id", "event", "event_id", "notification_type",
-                  "tool_name", "tool_use_id", "agent_id"}
+                  "tool_name", "tool_use_id", "agent_id", "project_name"}
 KNOWN_EVENTS = set(BASE_SUPPORTED_EVENTS) | {"Interrupt"}
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.:-]+$")
 INTERACTION_TOOLS = {"AskUserQuestion", "ExitPlanMode"}
@@ -49,10 +49,14 @@ def normalize_claude_event(payload):
     tool_name = _bounded_string(payload, "tool_name", 64, safe=True)
     tool_use_id = _bounded_string(payload, "tool_use_id", 96, safe=True)
     agent_id = _bounded_string(payload, "agent_id", 96, safe=True)
+    project_name = _bounded_string(payload, "project_name", 48)
+    if any(ord(char) < 32 or char in "/\\" for char in project_name) or project_name in (".", ".."):
+        raise ValueError("project_name contains unsupported characters")
 
     kind = _map_kind(event_name, notification_type, tool_name)
     return LifecycleEvent("claude-code", session_id, event_id, kind, event_name,
-                          tool_name=tool_name, tool_use_id=tool_use_id, agent_id=agent_id)
+                          tool_name=tool_name, tool_use_id=tool_use_id, agent_id=agent_id,
+                          project_name=project_name)
 
 
 def _map_kind(event, notification_type, tool_name):

@@ -93,6 +93,23 @@ Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware r
 - [x] Push the integration to `dev`; `main` remains unchanged.
 - [ ] Keep live Claude/Codex permission decisions and firmware 0.9.5 review notices as project-owner physical/live validation items.
 
+## Milestone 5 — Multi-session focus
+
+### M5.1 — Multi-session manager
+
+- [x] Track concurrent Claude Code and Codex sessions independently, including multiple sessions in one project, project basename, display label and last activity.
+- [x] Keep session aliases pseudonymous; retain ended sessions briefly and mark long-silent sessions stale without persisting session identifiers.
+- [x] Filter session cards and focus candidates by the existing agent mode while preserving single-session lifecycle behavior.
+- [x] Keep the single correlated permission request slot and pause lifecycle dispatch while its physical approval screen is active.
+
+### M5.2 — Web session control
+
+- [x] Add Active Sessions cards with state eyes, agent/project/session labels, last activity, permission status and focus/lock state.
+- [x] Add Auto Focus priority and deterministic tie-breaking, dwell-based anti-flicker and project-session lock with permission override/restore.
+- [x] Persist only focus mode and dwell preference; clear active and locked session identifiers at host restart.
+- [x] Add authenticated web controls, regression tests and responsive desktop/mobile previews.
+- [ ] Physical session navigation and project-name rendering on the Wio are deferred; this milestone uses the existing state and agent identity protocol.
+
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 
 - [x] Support MANUAL, CLAUDE CODE, CODEX and AUTO modes through one host bridge and one USB connection.

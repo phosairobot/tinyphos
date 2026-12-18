@@ -2,7 +2,7 @@
 
 tinyPhos uses Codex's native command hooks. It does not start Codex for you or inspect conversation logs. The locally verified Codex CLI is `0.177.4`, and `codex features list` reports `hooks` as stable and enabled. This is the minimum version verified for this integration; older versions are not claimed as supported. Hardware testing confirmed that the Wio displays agent identities and state icons. Codex IDE-extension and Desktop runtime delivery have not been tested separately.
 
-Host version: `0.15.0-web-agent-configuration`. Agent names and icons require firmware `0.9.0-agent-display`; older firmware retains state control without the identity extension.
+Host version: `0.16.0-multi-session-manager`. Agent names and icons require firmware `0.9.0-agent-display`; older firmware retains state control without the identity extension.
 
 ## Supported surfaces
 

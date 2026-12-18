@@ -780,6 +780,7 @@ lifecycle = AgentLifecycleManager(
     get_timeout=bridge.get_timeout,
     mode_config_path=default_mode_config_path(),
     log_event=bridge.log,
+    permission_active=lambda: active_permission_session(),
 )
 bridge.lifecycle = lifecycle
 permission_demo = PermissionDemo()
@@ -801,6 +802,18 @@ permission_approval = PermissionApprovalManager(
     notification_supported=lambda: bridge.permission_notice_supported,
     enqueue_notice=permission_notifications.enqueue,
 )
+
+
+def active_permission_session():
+    active = permission_approval.active_request()
+    if active.get("active"):
+        return active
+    notice = permission_notifications.status()
+    if notice.get("displaying"):
+        return {"active": True, "source": notice.get("source"),
+                "session_id": notice.get("session_id"),
+                "lifecycle_session_id": notice.get("lifecycle_session_id")}
+    return {}
 
 
 class PermissionMessageRouter:
@@ -1046,6 +1059,19 @@ class Handler(BaseHTTPRequestHandler):
                 if set(body) != {"mode"}:
                     raise ValueError("exactly one field, mode, is required")
                 result = lifecycle.configure(body["mode"])
+                self._json(200, result)
+                return
+            if self.path == "/api/v1/session-focus":
+                allowed = {"focus_mode", "session", "dwell_ms"}
+                if set(body) - allowed or not body:
+                    raise ValueError("session focus request has invalid fields")
+                session = body.get("session")
+                if session is not None and (not isinstance(session, dict)
+                        or set(session) != {"source", "session_id"}
+                        or not all(isinstance(session[key], str) for key in session)):
+                    raise ValueError("session must identify one available session")
+                result = lifecycle.configure_focus(body.get("focus_mode"), session,
+                                                   body.get("dwell_ms"))
                 self._json(200, result)
                 return
             if self.path == "/api/v1/connect": result = bridge.connect(body.get("port", ""), body.get("timeout_seconds"))

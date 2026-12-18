@@ -67,6 +67,16 @@ class CompatibilityTests(unittest.TestCase):
         with patch.object(hook_adapter.urllib.request, "urlopen", side_effect=OSError("offline")):
             self.assertFalse(hook_adapter.forward_event(sanitized))
 
+    def test_adapter_sends_only_project_basename_for_session_cards(self):
+        native = {"hook_event_name": "SessionStart", "session_id": "raw-claude-session-id",
+                  "cwd": "/Users/private/work/my project", "transcript_path": "/Users/private/t.json"}
+        sanitized = hook_adapter.sanitized_event(native)
+        self.assertEqual(sanitized["project_name"], "my project")
+        self.assertNotIn("/Users/private", json.dumps(sanitized))
+        self.assertNotIn("raw-claude-session-id", json.dumps(sanitized))
+        event = normalize_claude_event(sanitized)
+        self.assertEqual(event.project_name, "my project")
+
     def test_adapter_fails_open_without_output_when_host_is_offline(self):
         payload = json.dumps({"hook_event_name":"Stop", "session_id":"s", "prompt":"secret"}).encode()
         stdout = io.StringIO()
