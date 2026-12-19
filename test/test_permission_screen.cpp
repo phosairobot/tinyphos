@@ -1,6 +1,7 @@
 #include "mocks/Arduino.h"
 #include "../src/graphics/PermissionScreen.h"
 #include <cassert>
+#include <cstring>
 
 uint32_t testNow=0;
 uint8_t testPinValues[128]={};
