@@ -60,7 +60,8 @@ class MockUsb:
 
 
 class ClaudePermissionIntegrationTests(unittest.TestCase):
-    def test_native_fixture_to_mock_usb_and_exact_harmless_operation(self):
+    @patch.object(permission_install, "claude_version", return_value="2.1.346")
+    def test_native_fixture_to_mock_usb_and_exact_harmless_operation(self, _claude_version):
         with tempfile.TemporaryDirectory(prefix="tinyPhos approval café ") as temporary:
             project = Path(temporary).resolve() / "sample"
             project.mkdir()
@@ -120,8 +121,7 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                     patch.object(bridge_module, "permission_notifications", notifications):
                 server_thread = threading.Thread(target=server.serve_forever, daemon=True)
                 server_thread.start()
-                with patch.object(permission_install, "claude_version", return_value="2.1.346"):
-                    installed = web_configure_approval(base, project, "claude_code")
+                installed = web_configure_approval(base, project, "claude_code")
                 self.assertTrue(installed["verified"])
                 self.assertTrue(manager.project_installed(str(project)))
                 self.assertTrue((project / ".claude" / "settings.local.json").is_file())
