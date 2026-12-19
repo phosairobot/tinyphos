@@ -13,8 +13,10 @@ import webbrowser
 from pathlib import Path
 try:
     from .process_lock import exclusive_file_lock
+    from .host_version import DIAGNOSTIC_SCHEMA, HOST_VERSION
 except ImportError:  # control.py is also invoked directly by the CLI and VS Code
     from process_lock import exclusive_file_lock
+    from host_version import DIAGNOSTIC_SCHEMA, HOST_VERSION
 
 HOST_DIR = Path(__file__).resolve().parent
 ROOT = HOST_DIR.parent
@@ -23,7 +25,6 @@ CONTROL_LOCK = HOST_DIR / ".control.lock"
 LOG_FILE = HOST_DIR / "bridge.log"
 VENV = HOST_DIR / ".venv"
 CORE = ROOT / ".pio-core"
-HOST_VERSION = "0.10.1-handshake-diagnostics"
 
 
 def python_in_venv():
@@ -98,7 +99,7 @@ def health_matches_current_bridge(payload):
         return False
     return (payload.get("host_version") == HOST_VERSION
             and reported_path == (HOST_DIR / "bridge.py").resolve()
-            and payload.get("diagnostic_schema") == 1)
+            and payload.get("diagnostic_schema") == DIAGNOSTIC_SCHEMA)
 
 
 def recorded_pid():
@@ -289,53 +290,72 @@ def main():
         result = subprocess.call([str(py), str(HOST_DIR / "usb_probe.py")], cwd=ROOT)
         if was_running: start_bridge(False)
         return result
-    if action in ("install-claude-project", "uninstall-claude-project", "install-claude-global",
-                  "uninstall-claude-global", "uninstall-claude"):
-        operation_args = sys.argv[2:]
-        confirmed = "--yes" in operation_args
-        project = next((arg for arg in operation_args if arg != "--yes"), "")
-        if action in ("install-claude-project", "uninstall-claude-project"):
-            if not project.strip():
-                print("No project selected; operation canceled.")
-                return 0
-            project_path = Path(project).expanduser()
-            if not project_path.is_absolute() or not project_path.is_dir():
-                print("Project path must be an existing absolute directory.", file=sys.stderr)
+    integration_actions = {
+        "install-claude-project": ("claude_code", "lifecycle", "project", "install"),
+        "uninstall-claude-project": ("claude_code", "lifecycle", "project", "uninstall"),
+        "install-claude-global": ("claude_code", "lifecycle", "global", "install"),
+        "uninstall-claude-global": ("claude_code", "lifecycle", "global", "uninstall"),
+        "install-claude-permission-project": ("claude_code", "approval", "project", "install"),
+        "uninstall-claude-permission-project": ("claude_code", "approval", "project", "uninstall"),
+        "verify-claude-permission-project": ("claude_code", "approval", "project", "verify"),
+        "install-codex-project": ("codex", "lifecycle", "project", "install"),
+        "uninstall-codex-project": ("codex", "lifecycle", "project", "uninstall"),
+        "verify-codex-project": ("codex", "lifecycle", "project", "verify"),
+        "install-codex-global": ("codex", "lifecycle", "global", "install"),
+        "uninstall-codex-global": ("codex", "lifecycle", "global", "uninstall"),
+        "verify-codex-global": ("codex", "lifecycle", "global", "verify"),
+        "install-codex-permission-project": ("codex", "approval", "project", "install"),
+        "uninstall-codex-permission-project": ("codex", "approval", "project", "uninstall"),
+        "verify-codex-permission-project": ("codex", "approval", "project", "verify"),
+    }
+    if action in integration_actions or action == "uninstall-claude":
+        from agent_configuration import configure_agent
+        arguments = sys.argv[2:]
+        confirmed = "--yes" in arguments
+        project = next((arg for arg in arguments if arg != "--yes"), None)
+        if action == "uninstall-claude" and project is None:
+            project = str(ROOT)
+        specs = ([integration_actions[action]] if action in integration_actions else [
+            ("claude_code", "lifecycle", "project", "uninstall"),
+            ("claude_code", "lifecycle", "global", "uninstall")])
+        results = []
+        for provider, feature, scope, operation in specs:
+            if scope == "project" and not project:
+                print("This operation requires an absolute project folder.", file=sys.stderr)
                 return 2
-            target = project_path.resolve() / ".claude" / "settings.local.json"
-            print(f"Project hook destination: {target}")
-            if not confirmed:
-                verb = "Install" if action == "install-claude-project" else "Remove"
+            if scope == "global":
+                # The setup menu's --yes is project-scoped and can never skip
+                # the separate account-wide confirmation.
+                confirmed = False
+            if operation == "uninstall" and not confirmed:
+                label = "global" if scope == "global" else f"project {project}"
                 try:
-                    confirmed = input(f"{verb} tinyPhos hooks in this project? [y/N]: ").strip().lower() in ("y", "yes", "s", "si", "sì")
+                    confirmed = input(f"Remove only tinyPhos hooks from this {label}? [y/N]: ").strip().lower() in ("y", "yes", "s", "si", "sì")
                 except (EOFError, KeyboardInterrupt):
                     confirmed = False
                 if not confirmed:
                     print("Canceled; no settings changed.")
                     return 0
-            verb = "install" if action == "install-claude-project" else "uninstall"
-            args = [verb, "--scope", "project", "--project", str(project_path.resolve())]
-        elif action == "install-claude-global": args = ["install", "--scope", "global"]
-        elif action == "uninstall-claude-global": args = ["uninstall", "--scope", "global"]
-        else: args = ["uninstall", "--scope", "both"]
-        py = ensure_venv()
-        installer = HOST_DIR / "integrations" / "claude_code" / "install_hooks.py"
-        return subprocess.call([str(py), str(installer), *args], cwd=ROOT)
-    if action in ("install-codex-project", "uninstall-codex-project", "verify-codex-project",
-                  "install-codex-global", "uninstall-codex-global", "verify-codex-global"):
-        op, scope = action.split("-", 2)[0], action.rsplit("-", 1)[1]
-        op = {"install": "install", "uninstall": "uninstall", "verify": "verify"}[op]
-        args = [op, "--scope", scope]
-        confirmed = "--yes" in sys.argv[2:]
-        if scope == "project":
-            project = next((arg for arg in sys.argv[2:] if arg != "--yes"), "")
-            if not project or not Path(project).expanduser().is_dir():
-                print("Project path must be an existing directory.", file=sys.stderr); return 2
-            args += ["--project", str(Path(project).expanduser().resolve())]
-        if confirmed: args.append("--yes")
-        py = ensure_venv()
-        installer = HOST_DIR / "integrations" / "codex" / "install_hooks.py"
-        return subprocess.call([str(py), str(installer), *args], cwd=ROOT)
+            if scope == "global" and operation == "install" and not confirmed:
+                try:
+                    confirmed = input("Install tinyPhos hooks for all projects under this user account? [y/N]: ").strip().lower() in ("y", "yes", "s", "si", "sì")
+                except (EOFError, KeyboardInterrupt):
+                    confirmed = False
+                if not confirmed:
+                    print("Canceled; no settings changed.")
+                    return 0
+            py = ensure_venv()
+            try:
+                result = configure_agent(provider, feature, scope, operation, project,
+                                         confirmed=confirmed, interpreter=py)
+                results.append(result)
+                print(json.dumps(result, indent=2, default=str))
+                if operation == "verify" and not result.get("verified"):
+                    return 1
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"Agent configuration failed: {exc}", file=sys.stderr)
+                return 2
+        return 0
     if action == "test-claude":
         py = ensure_venv()
         return subprocess.call([str(py), "-m", "unittest", "discover", "-s", str(HOST_DIR),

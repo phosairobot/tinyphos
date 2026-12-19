@@ -23,6 +23,14 @@ class CodexAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             normalize_codex_event({**event, "prompt": "never accept"})
 
+    def test_project_label_is_basename_only_and_supports_windows_paths(self):
+        event = sanitized_event({"hook_event_name": "SessionStart", "session_id": "native-secret",
+                                 "cwd": "C:\\Users\\private\\my project"})
+        self.assertEqual(event["project_name"], "my project")
+        self.assertNotIn("C:\\Users", json.dumps(event))
+        self.assertNotIn("native-secret", json.dumps(event))
+        self.assertEqual(normalize_codex_event(event).project_name, "my project")
+
     def test_unsupported_and_malformed_events_rejected(self):
         self.assertIsNone(sanitized_event({"hook_event_name": "MadeUp", "session_id": "x"}))
         with self.assertRaises(ValueError):

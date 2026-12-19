@@ -16,6 +16,10 @@ TestSerial Serial;
 static void assertLayout(const EyeRenderer& renderer) {
   for(uint8_t eye=0;eye<2;++eye){
     const EyeBounds bounds=renderer.lastCompositeBounds(eye);
+    if (!(bounds.valid && bounds.x>=0 && bounds.x+bounds.width<=320 &&
+          bounds.y>=AgentDisplay::HeaderHeight && bounds.y+bounds.height<=AgentDisplay::FooterTop))
+      fprintf(stderr,"eye %u bounds %d,%d %dx%d header=%d footer=%d\n",eye,bounds.x,bounds.y,
+              bounds.width,bounds.height,AgentDisplay::HeaderHeight,AgentDisplay::FooterTop);
     assert(bounds.valid && bounds.x>=0 && bounds.x+bounds.width<=320);
     assert(bounds.y>=AgentDisplay::HeaderHeight && bounds.y+bounds.height<=AgentDisplay::FooterTop);
   }
@@ -76,6 +80,8 @@ int main(int argc,char** argv){
       renderer.setGaze(-1.0f,1.0f);
       AgentDisplay chrome;
       chrome.setAgent(identity);
+      chrome.setProject("tinyphos");
+      chrome.setSessions(4,2,"AUTO_FOCUS");
       chrome.setState(agent,profile.orbitColor565());
       chrome.begin(display);
       uint8_t frames=24;
@@ -91,6 +97,17 @@ int main(int argc,char** argv){
       char path[512];
       snprintf(path,sizeof(path),"%s/%02u_%s.ppm",argv[1],state,styleNames[style]);
       if(!display.writePpm(path))return 3;
+      if(state==3 && style==0){
+        char variantPath[512];
+        snprintf(variantPath,sizeof(variantPath),"%s/multi-auto.ppm",argv[1]);
+        if(!display.writePpm(variantPath))return 4;
+        chrome.setSessions(4,3,"SESSION_LOCK"); chrome.update();
+        snprintf(variantPath,sizeof(variantPath),"%s/multi-lock.ppm",argv[1]);
+        if(!display.writePpm(variantPath))return 5;
+        chrome.setProject(""); chrome.setSessions(0,0,"MANUAL"); chrome.update();
+        snprintf(variantPath,sizeof(variantPath),"%s/multi-manual.ppm",argv[1]);
+        if(!display.writePpm(variantPath))return 6;
+      }
     }
   }
   return 0;

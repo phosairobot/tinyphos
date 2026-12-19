@@ -112,20 +112,66 @@ bool serialProtocolParse(const char* json,size_t length,SerialProtocolMessage& o
   memset(&out,0,sizeof(out)); out.version=-1;
   Parser p={json,length,0}; p.ws(); if (p.pos>=p.length||p.text[p.pos++]!='{') return false;
   bool haveId=false,haveType=false,haveVersion=false,haveState=false,haveAgent=false;
+  bool haveRequestId=false,haveSessionId=false,haveDescription=false,haveOperation=false,haveProject=false;
+  bool haveChoice=false,haveExpires=false,haveReviewOnly=false,haveCategory=false;
+  bool haveFocusMode=false,haveActiveSessionCount=false,haveSelectedSessionPosition=false;
   p.ws(); if (p.pos<p.length&&p.text[p.pos]=='}') return false;
   for (;;) {
-    char key[24]; if (!p.string(key,sizeof(key))) return false;
+    char key[32]; if (!p.string(key,sizeof(key))) return false;
     p.ws(); if (p.pos>=p.length||p.text[p.pos++]!=':') return false; p.ws();
-    if (!strcmp(key,"id") || !strcmp(key,"type") || !strcmp(key,"state") || !strcmp(key,"agent")) {
+    if (!strcmp(key,"id") || !strcmp(key,"type") || !strcmp(key,"state") || !strcmp(key,"agent") ||
+        !strcmp(key,"request_id") || !strcmp(key,"session_id") || !strcmp(key,"description") ||
+        !strcmp(key,"operation") || !strcmp(key,"project") || !strcmp(key,"choice") ||
+        !strcmp(key,"category") || !strcmp(key,"focus_mode")) {
       const bool isId=!strcmp(key,"id"), isType=!strcmp(key,"type"), isAgent=!strcmp(key,"agent");
-      bool& present=isId?haveId:(isType?haveType:(isAgent?haveAgent:haveState));
-      char* dest=isId?out.id:(isType?out.type:(isAgent?out.agent:out.state));
-      const size_t cap=isId?sizeof(out.id):(isType?sizeof(out.type):(isAgent?sizeof(out.agent):sizeof(out.state)));
+      const bool isRequest=!strcmp(key,"request_id"), isSession=!strcmp(key,"session_id");
+      const bool isDescription=!strcmp(key,"description"), isOperation=!strcmp(key,"operation");
+      const bool isProject=!strcmp(key,"project"), isChoice=!strcmp(key,"choice");
+      const bool isCategory=!strcmp(key,"category");
+      const bool isFocusMode=!strcmp(key,"focus_mode");
+      bool& present=isId?haveId:(isType?haveType:(isAgent?haveAgent:(!strcmp(key,"state")?haveState:
+        (isRequest?haveRequestId:(isSession?haveSessionId:(isDescription?haveDescription:
+        (isOperation?haveOperation:(isProject?haveProject:(isCategory?haveCategory:(isFocusMode?haveFocusMode:haveChoice))))))))));
+      char* dest=isId?out.id:(isType?out.type:(isAgent?out.agent:(!strcmp(key,"state")?out.state:
+        (isRequest?out.requestId:(isSession?out.sessionId:(isDescription?out.description:
+        (isOperation?out.operation:(isProject?out.project:(isCategory?out.category:(isFocusMode?out.focusMode:out.choice))))))))));
+      const size_t cap=isId?sizeof(out.id):(isType?sizeof(out.type):(isAgent?sizeof(out.agent):(!strcmp(key,"state")?sizeof(out.state):
+        (isRequest?sizeof(out.requestId):(isSession?sizeof(out.sessionId):(isDescription?sizeof(out.description):
+        (isOperation?sizeof(out.operation):(isProject?sizeof(out.project):(isCategory?sizeof(out.category):(isFocusMode?sizeof(out.focusMode):sizeof(out.choice)))))))))));
       bool truncated=false;
-      if (present || !p.string(dest,cap,!isId&&!isType&&!isAgent?&truncated:nullptr)) return false;
+      if (present || !p.string(dest,cap,!isId&&!isType&&!isAgent&&!isRequest&&!isSession&&!isOperation&&!isProject&&!isChoice&&!isCategory&&!isFocusMode?&truncated:nullptr)) return false;
       present=true;
       if (isAgent) out.hasAgent=true;
+      else if (isRequest) out.hasRequestId=true;
+      else if (isSession) out.hasSessionId=true;
+      else if (isDescription) { out.hasDescription=true; out.descriptionTruncated=truncated; }
+      else if (isOperation) out.hasOperation=true;
+      else if (isProject) out.hasProject=true;
+      else if (isCategory) out.hasCategory=true;
+      else if (isFocusMode) out.hasFocusMode=true;
+      else if (isChoice) out.hasChoice=true;
       else if (!isId && !isType) out.hasState=true;
+    } else if (!strcmp(key,"expires_in_s")) {
+      char number[16]; bool isString=false;
+      if (haveExpires || !p.value(0,number,sizeof(number),&isString) || isString) return false;
+      char* end=nullptr; const long value=strtol(number,&end,10);
+      if (end==number || *end!='\0' || value<1 || value>300) return false;
+      out.expiresInSeconds=static_cast<uint16_t>(value); out.hasExpires=true; haveExpires=true;
+    } else if (!strcmp(key,"active_session_count") || !strcmp(key,"selected_session_position")) {
+      const bool count=!strcmp(key,"active_session_count");
+      bool& present=count?haveActiveSessionCount:haveSelectedSessionPosition;
+      char number[8]; bool isString=false;
+      if (present || !p.value(0,number,sizeof(number),&isString) || isString) return false;
+      char* end=nullptr; const long value=strtol(number,&end,10);
+      if (end==number || *end!='\0' || value<0 || value>99) return false;
+      if (count) { out.activeSessionCount=static_cast<uint8_t>(value); out.hasActiveSessionCount=true; }
+      else { out.selectedSessionPosition=static_cast<uint8_t>(value); out.hasSelectedSessionPosition=true; }
+      present=true;
+    } else if (!strcmp(key,"review_only")) {
+      char boolean[8]; bool isString=false;
+      if (haveReviewOnly || !p.value(0,boolean,sizeof(boolean),&isString) || isString ||
+          (strcmp(boolean,"true") && strcmp(boolean,"false"))) return false;
+      out.hasReviewOnly=true; out.reviewOnly=strcmp(boolean,"true")==0; haveReviewOnly=true;
     } else if (!strcmp(key,"v")) {
       char number[16]; bool isString=false;
       if (haveVersion || !p.value(0,number,sizeof(number),&isString) || isString) return false;

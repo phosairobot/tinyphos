@@ -4,7 +4,9 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import sys
+import tempfile
 from pathlib import Path
 
 ADAPTER = Path(__file__).with_name("hook_adapter.py").resolve()
@@ -148,12 +150,25 @@ def update_file(path, install, interpreter=None, adapter=None):
                 hooks[name] = new_groups
             else:
                 hooks.pop(name, None)
+    path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         shutil.copy2(path, path.with_suffix(path.suffix + ".tinyphos-backup"))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    old_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+    fd, temporary_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if old_mode is not None:
+            os.chmod(temporary_name, old_mode)
+        os.replace(temporary_name, path)
+    except Exception:
+        try:
+            os.unlink(temporary_name)
+        except OSError:
+            pass
+        raise
     return path
 
 

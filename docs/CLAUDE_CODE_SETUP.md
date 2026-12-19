@@ -1,6 +1,6 @@
 # Claude Code Integration Setup
 
-Host version: `0.10.1-handshake-diagnostics`. The supported agent-display firmware baseline is `0.9.0-agent-display`; firmware `0.8.1` remains compatible with state control and does not display agent identities.
+Host version: `0.18.0-multi-session-display`. Automatic session display requires firmware `0.10.0-multi-session-display`; host and firmware are updated together for this protocol.
 
 ## Compatibility
 
@@ -35,7 +35,7 @@ The setup manager always runs host dependencies through `host/.venv`; manual act
 
 ## Start the host and enable lifecycle control
 
-1. Run `python3 setup.py` (macOS/Linux) or `py -3 setup.py` (Windows) and select **6 — Start Control Center**, or use **Tasks: Run Task → tinyPhos — Start Control Center** in VS Code. The browser opens at `http://127.0.0.1:8765` after the local health check succeeds.
+1. Run `python3 setup.py` (macOS/Linux) or `py -3 setup.py` (Windows) and select **5 — Start Control Center**, or use **Tasks: Run Task → tinyPhos — Start Control Center** in VS Code. The browser opens at `http://127.0.0.1:8765` after the local health check succeeds. Open **Settings** with the gear in the header and choose the **Claude Code** tab to configure hooks.
 2. Connect the Wio and wait for the USB connection to be confirmed.
 3. In the Control Center, choose **CLAUDE CODE** to enable Claude Code events, **MANUAL** to disable automatic events, or **AUTO** to accept events from Claude Code and Codex together. The nine manual state buttons are hidden while automatic mode owns state control.
 4. Install hooks explicitly using the project or global installation steps below.
@@ -45,7 +45,11 @@ Claude hook processes make a short localhost HTTP request and exit. They do not 
 
 ## Install for one project
 
-The standalone menu **2 — Install Claude Code Hooks — Project** displays a native folder chooser where available (AppleScript on macOS, optional Tk on Windows and desktop Linux), then falls back to a text path. VS Code offers the **tinyPhos — Install Claude Hooks (Project)** task with an absolute-path prompt. Both write only to that project's `.claude/settings.local.json`, preserve existing settings and hooks, create a timestamped backup before atomic replacement and print the final path. Paths with spaces are supported; canceling leaves settings unchanged.
+The recommended path is **Start → Settings → Claude Code** in the Control Center. Choose **Project** scope and select a folder using the host's native picker, or enter its absolute path. Use **Install**, **Repair**, or **Verify** for lifecycle hooks. The service calls the existing Python installer, which writes only to that project's `.claude/settings.local.json`, preserves existing settings and hooks, creates a backup before atomic replacement, and verifies the configured hooks. Paths with spaces are supported.
+
+Optional interactive approval is a separate **Install optional approval** action and remains disabled until its independent switch is enabled. It is project-only. This installs a hook; it does not trust or enable that hook in Claude Code. Review trust with Claude Code's native `/hooks` workflow. Use **Remove lifecycle** or **Remove approval** to selectively remove the chosen tinyPhos entries after confirmation.
+
+The standalone Setup menu and platform launchers remain alternatives and recovery tools. They use the same host installation service. VS Code task and terminal workflows below remain available.
 
 For terminal use, pass the target project's absolute path (quote paths containing spaces):
 
@@ -58,7 +62,7 @@ On Windows use `host\.venv\Scripts\python.exe`. The generated hook command quote
 
 ## Install globally
 
-The global hook applies across Claude Code projects for this user. It is never installed automatically. Run **tinyPhos — Install Claude Hooks (Global)** and type `INSTALL GLOBAL` when prompted. This modifies only `~/.claude/settings.json`, preserves existing settings and hooks, and creates a timestamped backup first.
+The global hook applies across Claude Code projects for this user. In **Settings → Claude Code**, choose **Global** scope, then **Install** or **Repair** and explicitly confirm. This modifies only `~/.claude/settings.json`, preserves existing settings and hooks, creates a timestamped backup, and verifies the written entries. Trust review remains in Claude Code. The standalone **Install Claude Hooks (Global)** alternative also requires confirmation.
 
 Equivalent terminal command, with the project virtual environment active:
 
@@ -70,7 +74,7 @@ Review the printed target and backup path. If your Claude installation uses a cu
 
 ## Uninstall
 
-Run `python3 setup.py` and choose **4 — Uninstall Project Hooks**, or use the VS Code task **tinyPhos — Uninstall Claude Hooks (Project)** and enter the project's absolute path. It targets only that project's `.claude/settings.local.json`, removes only command entries that point to this tinyPhos checkout's `hook_adapter.py`, and preserves unrelated hooks and settings. Cancel or an empty folder selection leaves settings untouched. A timestamped backup is created before the atomic update. This action never edits global Claude settings.
+In **Settings → Claude Code**, choose **Project** scope, select the project, and choose **Uninstall** for lifecycle or approval. Confirm the removal. The standalone Setup menu and VS Code task **tinyPhos — Uninstall Claude Hooks (Project)** remain alternatives. Removal targets only the selected project's `.claude/settings.local.json`, removes entries pointing to this tinyPhos adapter, preserves unrelated hooks and settings, and creates a backup before the atomic update. Project removal never edits global Claude settings.
 
 Terminal equivalent for one selected project:
 
@@ -79,7 +83,7 @@ python host/integrations/claude_code/install_hooks.py uninstall --scope project 
   --project "/absolute/path/to/your project"
 ```
 
-For global removal, choose **5 — Uninstall Global Hooks** in the standalone menu or run `python3 setup.py --action uninstall-global-hooks`. Both require explicit confirmation and remove only tinyPhos entries from `~/.claude/settings.json`.
+For global removal, choose **Global** scope in **Settings → Claude Code**, then select **Uninstall** and confirm. The standalone Setup menu or `python3 setup.py --action uninstall-global-hooks` remain recovery alternatives. Each removes only tinyPhos entries from `~/.claude/settings.json`.
 
 Uninstalling hooks does not change the Control Center mode; select MANUAL or disable automatic integration separately.
 

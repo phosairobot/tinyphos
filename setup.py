@@ -17,9 +17,13 @@ VENV_PYTHON = ROOT / "host" / ".venv" / ("Scripts/python.exe" if os.name == "nt"
 def run_control(action, *args):
     needs_environment = action in {
         "start", "test", "test-claude", "install-claude-project", "uninstall-claude-project",
+        "install-claude-permission-project", "uninstall-claude-permission-project",
+        "verify-claude-permission-project",
         "install-claude-global", "uninstall-claude-global", "uninstall-claude",
         "install-codex-project", "uninstall-codex-project", "verify-codex-project",
         "install-codex-global", "uninstall-codex-global", "verify-codex-global",
+        "install-codex-permission-project", "uninstall-codex-permission-project",
+        "verify-codex-permission-project",
     }
     if needs_environment and not VENV_PYTHON.is_file():
         result = subprocess.call([sys.executable, str(CONTROL), "install-env"], cwd=ROOT)
@@ -147,6 +151,24 @@ def uninstall_project():
     return run_control("uninstall-claude-project", project.resolve(), "--yes")
 
 
+def claude_permission_project(action):
+    project = choose_project_directory()
+    if project is None:
+        return 0
+    project = project.expanduser().resolve()
+    if not project.is_absolute() or not project.is_dir():
+        print("The selected path must be an existing absolute directory.")
+        return 2
+    print(f"Project permission hook destination: {project / '.claude' / 'settings.local.json'}")
+    if action == "verify-claude-permission-project":
+        return run_control(action, project)
+    verb = "Install" if action.startswith("install") else "Remove"
+    if not confirm(f"{verb} the optional Claude interactive permission hook in this project only?"):
+        print("Canceled; no settings changed.")
+        return 0
+    return run_control(action, project, "--yes")
+
+
 def _known_project_hooks():
     candidates = {ROOT.resolve()}
     home = Path.home()
@@ -180,7 +202,7 @@ def install_global():
     if not confirm("Continue with global hook installation?"):
         print("Canceled; no settings changed.")
         return 0
-    return run_control("install-claude-global")
+    return run_control("install-claude-global", "--yes")
 
 
 def uninstall_global():
@@ -189,7 +211,7 @@ def uninstall_global():
     if not confirm("Remove only tinyPhos hooks from global Claude Code settings?"):
         print("Canceled; no settings changed.")
         return 0
-    return run_control("uninstall-claude-global")
+    return run_control("uninstall-claude-global", "--yes")
 
 
 def health_available():
@@ -296,20 +318,26 @@ MENU = (
 
 def claude_menu():
     try:
-        choice = input("Claude Code: 1 Install project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify  0 Return: ").strip()
+        choice = input("Claude Code: 1 Install lifecycle project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify  6 Install interactive approval (project)  7 Uninstall interactive approval  8 Verify interactive approval  0 Return: ").strip()
     except (EOFError, KeyboardInterrupt): return 0
     actions = {"1": install_project, "2": install_global, "3": uninstall_project,
-               "4": uninstall_global, "5": diagnostics}
+               "4": uninstall_global, "5": diagnostics,
+               "6": lambda: claude_permission_project("install-claude-permission-project"),
+               "7": lambda: claude_permission_project("uninstall-claude-permission-project"),
+               "8": lambda: claude_permission_project("verify-claude-permission-project")}
     return actions.get(choice, lambda: 0)()
 
 
 def codex_menu():
     try:
-        choice = input("Codex: 1 Install project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify global  6 Verify project  0 Return: ").strip()
+        choice = input("Codex: 1 Install project  2 Install global  3 Uninstall project  4 Uninstall global  5 Verify global  6 Verify project  7 Install optional project interactive approval  8 Uninstall project interactive approval  9 Verify project interactive approval  0 Return: ").strip()
     except (EOFError, KeyboardInterrupt): return 0
     actions = {"1": ("install-codex-project", True), "2": ("install-codex-global", False),
                "3": ("uninstall-codex-project", True), "4": ("uninstall-codex-global", False),
-               "5": ("verify-codex-global", False), "6": ("verify-codex-project", True)}
+               "5": ("verify-codex-global", False), "6": ("verify-codex-project", True),
+               "7": ("install-codex-permission-project", True),
+               "8": ("uninstall-codex-permission-project", True),
+               "9": ("verify-codex-permission-project", True)}
     if choice not in actions: return 0
     action, project_required = actions[choice]
     if project_required:
@@ -317,8 +345,12 @@ def codex_menu():
         if project is None: return 0
         project = project.expanduser().resolve()
         print(f"Selected Codex project folder: {project}")
-        if not action.startswith("verify") and not confirm("Continue with this Codex project configuration?"): return 0
-        return run_control(action, project)
+        if not action.startswith("verify"):
+            prompt = ("Install optional Codex interactive approval? You must review and trust the hook in Codex /hooks."
+                      if "permission" in action else "Continue with this Codex project configuration?")
+            if not confirm(prompt): return 0
+        return (run_control(action, project) if action.startswith("verify")
+                else run_control(action, project, "--yes"))
     if action.endswith("global") and action.startswith(("install", "uninstall")):
         verb = "Install" if action.startswith("install") else "Remove"
         if not confirm(f"{verb} the Codex hook globally for this user?"): return 0

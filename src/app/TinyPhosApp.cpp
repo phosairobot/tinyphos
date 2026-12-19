@@ -4,6 +4,7 @@
 #include "../audio/SoundProfiles.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace {
 const uint16_t Colors[]={TFT_CYAN,TFT_BLUE,TFT_GREEN,TFT_MAGENTA,TFT_ORANGE};
@@ -38,8 +39,10 @@ void TinyPhosApp::begin() {
   agentDisplay_.setState(agentState_.getState(),initialProfile.orbitColor565());
   agentDisplay_.begin(display_);
   buttons_.begin();
+  joystick_.begin();
   if (AppConfig::BuzzerEnabled) buzzer_.begin(AppConfig::BuzzerPin);
   transport_.setStateHandler(&TinyPhosApp::handleRemoteState,this);
+  transport_.setPermissionHandler(&TinyPhosApp::handlePermissionMessage,this);
   if (AppConfig::SerialTransportDiagnosticEnabled) transport_.begin();
   mode_=DiagnosticMode::Normal;
   motionInitialized_=initializeSensor();
@@ -48,16 +51,114 @@ void TinyPhosApp::begin() {
   lastStatusDraw_=now;
 }
 
-bool TinyPhosApp::handleRemoteState(AgentState state,AgentIdentity agent,void* context) {
-  return static_cast<TinyPhosApp*>(context)->applyAgentState(state,agent);
+bool TinyPhosApp::handleRemoteState(AgentState state,AgentIdentity agent,
+                                    const SerialProtocolMessage& message,void* context) {
+  return static_cast<TinyPhosApp*>(context)->applyAgentState(state,agent,message);
 }
 
-bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent) {
+bool TinyPhosApp::handlePermissionMessage(const SerialProtocolMessage& message,void* context) {
+  return static_cast<TinyPhosApp*>(context)->onPermissionMessage(message);
+}
+
+bool TinyPhosApp::onPermissionMessage(const SerialProtocolMessage& message) {
+  if (!strcmp(message.type,"permission_cancel")) {
+    if ((!permissionActive() && !noticeActive()) || strcmp(permissionRequestId_,message.requestId) ||
+        strcmp(permissionSessionId_,message.sessionId)) return true;
+    if (noticeActive()) closeNotice();
+    else closePermission(false);
+    return true;
+  }
+  if (mode_!=DiagnosticMode::Normal) return false;
+  const bool informationalNotice=!strcmp(message.type,"permission_notice");
+  if (permissionActive()) return informationalNotice; // Approval remains visible; informational notices are safely dropped.
+  if (message.descriptionTruncated || (message.hasOperation!=message.hasProject)) return false;
+  AgentIdentity agent;
+  if (!parseAgentIdentity(message.agent,agent) || agent==AgentIdentity::TinyPhos || agent==AgentIdentity::Auto) return false;
+  const char* operation=message.hasOperation?message.operation:(message.hasDescription?message.description:"Review on Computer");
+  const char* project=message.hasProject?message.project:"Control Center";
+  const bool reviewOnly=message.hasReviewOnly && message.reviewOnly;
+  const char* category=message.hasCategory?PermissionScreen::categoryLabel(message.category):nullptr;
+  if (reviewOnly && (!message.hasOperation || !message.hasProject || strcmp(operation,"Review required"))) return false;
+  if (informationalNotice && (!reviewOnly || !message.hasCategory || !category)) return false;
+  if (message.hasCategory && (!reviewOnly || !category)) return false;
+  if (!*operation || !*project || strlen(operation)>39 || strlen(project)>19) return false;
+  for (const unsigned char* p=reinterpret_cast<const unsigned char*>(operation);*p;p++)
+    if (*p<32 || *p>=127) return false;
+  for (const unsigned char* p=reinterpret_cast<const unsigned char*>(project);*p;p++)
+    if (*p<32 || *p>=127) return false;
+  strncpy(permissionRequestId_,message.requestId,sizeof(permissionRequestId_)-1);
+  strncpy(permissionSessionId_,message.sessionId,sizeof(permissionSessionId_)-1);
+  strncpy(permissionDescription_,message.hasDescription?message.description:operation,sizeof(permissionDescription_)-1);
+  strncpy(permissionOperation_,operation,sizeof(permissionOperation_)-1);
+  strncpy(permissionProject_,project,sizeof(permissionProject_)-1);
+  if (category) strncpy(permissionCategory_,category,sizeof(permissionCategory_)-1);
+  else permissionCategory_[0]='\0';
+  permissionAgent_=agent;
+  permissionReviewOnly_=reviewOnly;
+  permissionNotice_=informationalNotice;
+  permissionSelected_=reviewOnly?0:2; // Review is the only choice for undisplayable operations.
+  permissionExpiresAt_=millis()+static_cast<uint32_t>(message.expiresInSeconds)*1000UL;
+  displayMode_=informationalNotice?DisplayMode::Notice:DisplayMode::Permission;
+  agentDisplay_.setAgent(permissionAgent_);
+  display_.fillScreen(TFT_BLACK);
+  drawPermissionScreen();
+  return true;
+}
+
+void TinyPhosApp::closePermission(bool sendCancel) {
+  if (!permissionActive()) return;
+  if (sendCancel) transport_.sendPermissionCancel(permissionRequestId_,permissionSessionId_);
+  displayMode_=DisplayMode::Normal;
+  permissionRequestId_[0]=permissionSessionId_[0]=permissionDescription_[0]='\0';
+  permissionOperation_[0]=permissionProject_[0]=permissionCategory_[0]='\0';
+  permissionReviewOnly_=false;
+  permissionNotice_=false;
+  eyes_.clearAndInvalidate();
+  eyes_.update(millis());
+  agentDisplay_.setAgent(displayAgent_);
+  agentDisplay_.invalidate();
+  agentDisplay_.update();
+}
+
+void TinyPhosApp::closeNotice() {
+  if (!noticeActive()) return;
+  displayMode_=DisplayMode::Normal;
+  permissionRequestId_[0]=permissionSessionId_[0]=permissionDescription_[0]='\0';
+  permissionOperation_[0]=permissionProject_[0]=permissionCategory_[0]='\0';
+  permissionReviewOnly_=false;
+  permissionNotice_=false;
+  eyes_.clearAndInvalidate();
+  eyes_.update(millis());
+  agentDisplay_.setAgent(displayAgent_);
+  agentDisplay_.invalidate();
+  agentDisplay_.update();
+}
+
+void TinyPhosApp::drawPermissionScreen() {
+  PermissionScreen::draw(display_,permissionAgent_,permissionProject_,permissionOperation_,permissionSelected_,permissionReviewOnly_,
+                         permissionCategory_[0]?permissionCategory_:nullptr,permissionNotice_);
+}
+
+bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent,
+                                  const SerialProtocolMessage& message) {
   const bool changed=agentState_.setState(state);
   const bool applyProfile=shouldApplyAgentVisualProfile(changed,remoteProfileActive_);
   remoteProfileActive_=true;
+  displayAgent_=agent;
+  if (message.hasSessionId) {
+    strncpy(selectedSessionId_,message.sessionId,sizeof(selectedSessionId_)-1);
+    selectedSessionId_[sizeof(selectedSessionId_)-1]='\0';
+  } else {
+    selectedSessionId_[0]='\0';
+  }
   agentDisplay_.setAgent(agent);
   agentDisplay_.setState(state,agentVisualProfile(state).orbitColor565());
+  if (message.hasProject) agentDisplay_.setProject(message.project);
+  else agentDisplay_.setProject("");
+  if (message.hasActiveSessionCount && message.hasSelectedSessionPosition && message.hasFocusMode)
+    agentDisplay_.setSessions(message.activeSessionCount,message.selectedSessionPosition,message.focusMode);
+  else
+    agentDisplay_.setSessions(0,0,"MANUAL");
   if (applyProfile) {
     const AgentVisualProfile& profile=agentVisualProfile(state);
     eyes_.setColor(profile.orbitColor565());
@@ -294,11 +395,33 @@ void TinyPhosApp::update(uint32_t now) {
     }
   }
 
+  const JoystickEvent joystickEvent=joystick_.update(now);
+  if (noticeActive()) {
+    if (joystickEvent==JoystickEvent::Press || joystickEvent==JoystickEvent::Left) closeNotice();
+    if (noticeActive() && static_cast<int32_t>(now-permissionExpiresAt_)>=0) closeNotice();
+  } else if (permissionActive()) {
+    if (joystickEvent==JoystickEvent::Up && permissionSelected_>0) {
+      const uint8_t previous=permissionSelected_--;
+      PermissionScreen::drawSelection(display_,previous,permissionSelected_);
+    }
+    else if (joystickEvent==JoystickEvent::Down && permissionSelected_<(permissionReviewOnly_?0:2)) {
+      const uint8_t previous=permissionSelected_++;
+      PermissionScreen::drawSelection(display_,previous,permissionSelected_,permissionReviewOnly_?1:3);
+    }
+    else if (joystickEvent==JoystickEvent::Left) closePermission(true);
+    else if (joystickEvent==JoystickEvent::Press) {
+      const char* choices[]={"allow_once","deny","review_on_computer"};
+      const char* choice=permissionReviewOnly_?"review_on_computer":choices[permissionSelected_];
+      if (transport_.sendPermissionResponse(permissionRequestId_,permissionSessionId_,choice)) closePermission(false);
+    }
+    if (permissionActive() && static_cast<int32_t>(now-permissionExpiresAt_)>=0) closePermission(true);
+  }
+
   if (now-lastFrame_>=AppConfig::FrameIntervalMs) {
     lastFrame_=now;
     const uint32_t rendersBefore=eyes_.renderCount();
     const uint32_t frameStartedUs=micros();
-    eyes_.update(now);
+    eyes_.update(now,displayMode_==DisplayMode::Normal);
     const uint32_t frameTimeUs=micros()-frameStartedUs;
     if (frameTimeUs>maxFrameTimeUs_) maxFrameTimeUs_=frameTimeUs;
     if (eyes_.renderCount()!=rendersBefore) ++framesSinceFps_;
@@ -309,8 +432,8 @@ void TinyPhosApp::update(uint32_t now) {
     transport_.setRenderMetrics(fps_,maxFrameTimeUs_,eyes_.fullScreenClearCount(),eyes_.renderCount(),eyes_.invalidationCount());
     transport_.update(now);
   }
-  if (mode_==DiagnosticMode::Normal) agentDisplay_.update();
-  if (mode_!=DiagnosticMode::Normal && now-lastStatusDraw_>=200) { lastStatusDraw_=now; drawStatus(now); }
+  if (displayMode_==DisplayMode::Normal && mode_==DiagnosticMode::Normal) agentDisplay_.update();
+  if (displayMode_==DisplayMode::Normal && mode_!=DiagnosticMode::Normal && now-lastStatusDraw_>=200) { lastStatusDraw_=now; drawStatus(now); }
 }
 
 void TinyPhosApp::drawStatus(uint32_t now) {
