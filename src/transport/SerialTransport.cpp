@@ -84,7 +84,7 @@ void SerialTransport::processLine(uint32_t now) {
 
   if (!strcmp(message.type,"hello")) {
     recentCount_=recentNext_=0;
-    memset(recent_,0,sizeof(recent_));
+    for (auto& request : recent_) request = RecentRequest{};
     remember(message.id);
     bridgeState_=BridgeState::Handshaking; handshakeAt_=now; pendingHeartbeat_=false;
     ++handshakeCount_;

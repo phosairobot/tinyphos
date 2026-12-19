@@ -56,11 +56,12 @@ def choose_project_directory(platform=None, environ=None):
             return None
         return None
     if platform.startswith("linux"):
-        for picker, arguments in (("zenity", ["--file-selection", "--directory", "--title=Select a tinyPhos project folder"]),
-                                  ("kdialog", ["--getexistingdirectory", str(Path.home())])):
+        for picker in ("zenity", "kdialog"):
             executable = shutil.which(picker)
             if not executable:
                 continue
+            arguments = (["--file-selection", "--directory", "--title=Select a tinyPhos project folder"]
+                         if picker == "zenity" else ["--getexistingdirectory", str(Path.home())])
             try:
                 result = subprocess.run([executable, *arguments], capture_output=True,
                                         text=True, timeout=180, check=False)

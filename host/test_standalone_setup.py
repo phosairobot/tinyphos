@@ -233,11 +233,16 @@ class BridgeProcessOwnershipTests(unittest.TestCase):
                             with patch("host.control.owned_bridge_pid", return_value=4210):
                                 with patch("host.control.process_exists", side_effect=[True, False]):
                                     with patch("host.control.os.kill") as kill:
+                                      with patch("host.control.subprocess.run") as run:
                                         with patch("host.control.subprocess.Popen", return_value=new_proc) as popen:
-                                            with patch("host.control.wait_for_http", return_value=True):
-                                                with patch("host.control.webbrowser.open"):
-                                                    self.assertEqual(start_bridge(open_browser=False), 0)
-            kill.assert_called_once()
+                                          with patch("host.control.wait_for_http", return_value=True):
+                                            with patch("host.control.webbrowser.open"):
+                                              self.assertEqual(start_bridge(open_browser=False), 0)
+            if os.name == "nt":
+                run.assert_called_once()
+                kill.assert_not_called()
+            else:
+                kill.assert_called_once()
             popen.assert_called_once()
 
     def test_start_reuses_owned_instance_and_does_not_spawn_duplicate(self):
@@ -247,7 +252,8 @@ class BridgeProcessOwnershipTests(unittest.TestCase):
             with patch("host.control.PID_FILE", pid_file):
                 with patch("host.control.CONTROL_LOCK", Path(temp) / "control.lock"):
                     with patch("host.control.ensure_venv", return_value=Path("/venv/bin/python")):
-                        with patch("host.control.os.kill"):
+                        with patch("host.control.process_exists", return_value=True):
+                          with patch("host.control.os.kill"):
                             with patch("host.control.owned_bridge_pid", return_value=4210):
                                 with patch("host.control.bridge_health", return_value={
                                     "ok": True, "service": "tinyPhos", "pid": 4210,

@@ -2,7 +2,7 @@
 
 ## M5.3 stable release baseline — host `0.18.0-multi-session-display`, firmware `0.10.0-multi-session-display`
 
-Validated feature baseline: commit `9d362e34db7f0e0ea77b2f814b9e55e8def98d37`. The project owner confirmed successful physical validation of M5.3 on the Wio Terminal; this is recorded separately from automated checks and does not imply unreported scenario coverage. Automated firmware build usage was 9,648 bytes RAM and 101,120 bytes Flash; M5.2b measured 9,560 bytes RAM and 99,080 bytes Flash. See `RELEASE_NOTES.md` for automated results. The release distribution is source-only; compiled firmware is withheld pending the third-party license audit.
+Validated feature baseline: commit `9d362e34db7f0e0ea77b2f814b9e55e8def98d37`. The project owner confirmed successful physical validation of M5.3 on the Wio Terminal; this is recorded separately from automated checks and does not imply unreported scenario coverage. The final stable firmware build uses 9,648 bytes RAM and 101,184 bytes Flash; M5.2b measured 9,560 bytes RAM and 99,080 bytes Flash. See `RELEASE_NOTES.md` for automated results. The release distribution is source-only; compiled firmware is withheld pending the third-party license audit.
 
 ## Owner-tested interactive companion baseline — host `0.15.0-web-agent-configuration`, firmware `0.9.5-nonblocking-review-notices`
 
