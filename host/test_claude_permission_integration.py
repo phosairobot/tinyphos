@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -15,7 +16,21 @@ import bridge as bridge_module
 from integrations.claude_code import permission_adapter, permission_install
 from permission_approval import PermissionApprovalManager
 from permission_notifications import PermissionNotificationQueue
-from preferences import update_preferences
+
+
+def web_configure_approval(base, project, provider, operation="install"):
+    with urllib.request.urlopen(base + "/api/v1/session", timeout=2) as response:
+        token = json.loads(response.read().decode())["token"]
+    payload = {"provider": provider, "feature": "approval", "scope": "project",
+               "operation": operation, "project": str(project), "confirmed": False}
+    request = urllib.request.Request(base + "/api/v1/agent-configuration",
+        data=json.dumps(payload).encode(), method="POST",
+        headers={"Content-Type": "application/json", "X-TinyPhos-Token": token})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        raise AssertionError(error.read().decode()) from error
 
 
 class MockUsb:
@@ -50,14 +65,8 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
             project = Path(temporary).resolve() / "sample"
             project.mkdir()
             subprocess.run(["git", "init", "-q"], cwd=project, check=True)
-            settings = permission_install.install_project(project)
-            self.assertTrue(settings["verified"])
-            self.assertTrue((project / ".claude" / "settings.local.json").is_file())
-
             prefs = project / "host-preferences.json"
-            update_preferences(prefs, claude_interactive_approval_enabled=True,
-                               claude_permission_projects=[str(project)],
-                               claude_permission_hook_version="2.1.346")
+            prefs.write_text(json.dumps({"claude_interactive_approval_enabled": True}), encoding="utf-8")
             device = bridge_module.DeviceBridge()
             usb = MockUsb()
             device.ser = usb
@@ -111,6 +120,32 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                     patch.object(bridge_module, "permission_notifications", notifications):
                 server_thread = threading.Thread(target=server.serve_forever, daemon=True)
                 server_thread.start()
+                with patch.object(permission_install, "claude_version", return_value="2.1.346"):
+                    installed = web_configure_approval(base, project, "claude_code")
+                self.assertTrue(installed["verified"])
+                self.assertTrue(manager.project_installed(str(project)))
+                self.assertTrue((project / ".claude" / "settings.local.json").is_file())
+                # Reproduce the old web installer state: hook settings and the
+                # Control Center project list exist, but the runtime allowlist is empty.
+                from preferences import update_preferences
+                update_preferences(prefs, claude_permission_projects=[])
+                verify = web_configure_approval(base, project, "claude_code", "verify")
+                self.assertFalse(verify["verified"])
+                self.assertEqual(verify["status"], "Update Required")
+                self.assertFalse(manager.project_installed(str(project)))
+                repaired = web_configure_approval(base, project, "claude_code", "repair")
+                self.assertTrue(repaired["verified"])
+                self.assertTrue(manager.project_installed(str(project)),
+                                "running manager must observe registry updates without restart")
+                # A freshly constructed manager models bridge restart and must
+                # load the same newly written project registry immediately.
+                restarted = PermissionApprovalManager(device.send_permission_request,
+                    device.send_permission_cancel, device.is_connected,
+                    lambda: device.permission_ui_supported, prefs, timeout_seconds=3,
+                    scope_display_supported=lambda: device.permission_scope_display_supported,
+                    notification_supported=lambda: device.permission_notice_supported,
+                    enqueue_notice=notifications.enqueue)
+                self.assertTrue(restarted.project_installed(str(project)))
                 result = []
                 hook = threading.Thread(target=lambda: result.append(
                     permission_adapter.request_decision(normalized, base=base)), daemon=True)
@@ -129,6 +164,24 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                     self.assertNotIn("description", request_wire)
                     self.assertLessEqual(len(next(wire for wire in usb.writes
                                                   if json.loads(wire).get("type") == "permission_request").rstrip()), 255)
+                    # A second live Claude session in an unconfigured project must
+                    # fall back to Claude without taking over the physical slot.
+                    other_project = project.parent / "other-project"
+                    other_project.mkdir()
+                    other_fixture = {**fixture, "session_id": "claude-second-live-session",
+                                     "cwd": str(other_project)}
+                    other_request = permission_adapter.normalize_request(other_fixture, other_project)
+                    other_result = []
+                    other_hook = threading.Thread(target=lambda: other_result.append(
+                        permission_adapter.request_decision(other_request, base=base)), daemon=True)
+                    other_hook.start()
+                    other_hook.join(2)
+                    self.assertFalse(other_hook.is_alive())
+                    self.assertEqual(other_result, [""])
+                    self.assertEqual(manager._last_by_source["claude-code"]["outcome"], "PROJECT_NOT_INSTALLED")
+                    self.assertEqual(sum(json.loads(w).get("type") == "permission_request"
+                                         for w in usb.writes), 1)
+                    self.assertEqual(manager._active["request_id"], normalized["request_id"])
                     response = {"v": 1, "id": "perm-" + normalized["request_id"],
                                 "type": "permission_response", "request_id": normalized["request_id"],
                                 "session_id": normalized["session_id"], "choice": "allow_once"}
@@ -142,6 +195,8 @@ class ClaudePermissionIntegrationTests(unittest.TestCase):
                                                capture_output=True, text=True, check=True)
                     self.assertIn(".claude/", operation.stdout)
                     self.assertFalse(manager.status()["pending"])
+                    self.assertEqual(manager.status()["outcome"], "PROJECT_NOT_INSTALLED",
+                                     "older active approval completion must not hide a newer project error")
                     self.assertTrue(any(json.loads(wire).get("type") == "ack"
                                         and json.loads(wire).get("id") == response["id"]
                                         for wire in usb.writes))

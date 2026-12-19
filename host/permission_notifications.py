@@ -112,6 +112,7 @@ class PermissionNotificationQueue:
                                         and not self._active.get("_resolved")),
                     "source": self._active.get("source") if self._active else None,
                     "session_id": self._active.get("session_id") if self._active else None,
+                    "lifecycle_session_id": self._active.get("lifecycle_session_id") if self._active else None,
                     "request_id": self._active.get("request_id") if self._active else None}
 
     def _run(self):

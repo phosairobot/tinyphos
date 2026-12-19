@@ -93,6 +93,51 @@ Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware r
 - [x] Push the integration to `dev`; `main` remains unchanged.
 - [ ] Keep live Claude/Codex permission decisions and firmware 0.9.5 review notices as project-owner physical/live validation items.
 
+## Milestone 5 — Multi-session focus
+
+### M5.1 — Multi-session manager
+
+- [x] Track concurrent Claude Code and Codex sessions independently, including multiple sessions in one project, project basename, display label and last activity.
+- [x] Keep session aliases pseudonymous; retain ended sessions briefly and mark long-silent sessions stale without persisting session identifiers.
+- [x] Filter session cards and focus candidates by the existing agent mode while preserving single-session lifecycle behavior.
+- [x] Keep the single correlated permission request slot and pause lifecycle dispatch while its physical approval screen is active.
+
+### M5.2 — Web session control
+
+- [x] Add session cards with state eyes, agent/project/session labels, last activity, permission status and device-confirmed focus.
+- [x] Add Auto Focus priority and deterministic tie-breaking, dwell-based anti-flicker and project-session lock with permission override/restore.
+- [x] Derive Session Lock from one in-memory session key; lock icons activate, transfer and release it. Restart always begins in Auto Focus.
+- [x] Separate active and ended sessions; safely clear ended local records with tombstones for delayed hook events and automatic retention cleanup.
+- [x] Add authenticated web controls, regression tests and responsive desktop/mobile previews.
+### M5.2b — Session management UX simplification
+
+- [x] Replace focus selectors and session buttons with direct accessible lock/unlock icons and a read-only focus status.
+- [x] Show Active and Ended sessions separately; add safe per-session removal and Clear ended without affecting agent processes or history.
+- [x] Preserve active permission records, correlate temporary focus overrides and restore a surviving lock or Auto Focus after resolution.
+- [x] Update host API schema, dashboard previews, documentation and session/permission regression tests.
+- [ ] Verify or repair project approval registration for the exact canonical root where prompts should appear, then review native hook trust; the inspected request returned `PROJECT_NOT_INSTALLED` before USB dispatch despite connected firmware capabilities.
+- [ ] Project-owner physical validation remains required. Firmware upload is not required for this host-only change.
+
+### M5.2f — Control Center settings simplification
+
+- [x] Remove redundant Agent Activity from the main dashboard while retaining device, mode, sessions and active permission status.
+- [x] Move Claude Code and Codex hook management into an accessible Settings dialog with agent tabs and project/global scope controls.
+- [x] Show local hook installation separately from project runtime registration; show native trust guidance without persistent trust warnings on the dashboard.
+- [x] Refresh desktop/mobile previews and setup documentation; retain authenticated configuration APIs and a single status poll.
+- [x] Run all host and dashboard automated tests; firmware remains unchanged.
+
+### M5.3 — Multi-session display
+
+- [x] Add project name, selected session, active count, selected position and focus mode to a bounded USB display snapshot.
+- [x] Render project, count, focus and session markers around the existing animated eyes and lifecycle icon; keep MANUAL free of session details.
+- [x] ACK the selected snapshot, resynchronize after USB reconnect and preserve exclusive permission-screen priority/restoration.
+- [x] Add incremental redraw and bounds tests, firmware-rendered previews, and update protocol, architecture and release notes.
+- [x] Project owner confirmed successful physical validation of M5.3 on the Wio Terminal. The confirmation is recorded separately from automated checks; no unreported scenario detail is inferred.
+
+### M5.4 — Joystick session navigation (deferred)
+
+- [ ] Add physical session navigation with host-owned selection and ACK-confirmed focus. This is intentionally outside M5.3.
+
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 
 - [x] Support MANUAL, CLAUDE CODE, CODEX and AUTO modes through one host bridge and one USB connection.

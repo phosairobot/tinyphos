@@ -1,6 +1,7 @@
 import json
 import queue
 import threading
+import tempfile
 import time
 import unittest
 import io
@@ -9,6 +10,8 @@ from unittest.mock import patch
 
 import bridge
 from integrations.codex.hook_adapter import sanitized_event
+from integrations.claude_code.hook_adapter import sanitized_event as sanitized_claude_event
+from integrations.codex.hook_adapter import sanitized_event as sanitized_codex_event
 from permission_demo import PermissionDemo
 
 
@@ -41,7 +44,7 @@ class FakeSerial:
             reply = {"v": 1, "id": "wrong-id" if self.wrong_id else request["id"],
                      "type": "ack", "device": "tinyPhos", "firmware": self.firmware}
             if request["type"] == "hello" and self.agent_capable:
-                reply["capabilities"] = ["agent_identity", "permission_ui"]
+                reply["capabilities"] = ["agent_identity", "permission_ui", "multi_session_display"]
                 if self.scope_display:
                     reply["capabilities"].append("permission_scope_display")
                 if self.review_only:
@@ -60,6 +63,10 @@ class FakeSerial:
                 reply["state"] = "IDLE" if self.wrong_state else request.get("state")
                 if self.agent_capable:
                     reply["agent"] = request.get("agent")
+                if "focus_mode" in request:
+                    for field in ("session_id", "active_session_count",
+                                  "selected_session_position", "focus_mode"):
+                        reply[field] = request[field]
             payload = (json.dumps(reply, separators=(",", ":")) + "\n").encode()
             if self.ack_delay:
                 timer = threading.Timer(self.ack_delay, self.rx.put, args=(payload,))
@@ -121,6 +128,56 @@ class BridgeTests(unittest.TestCase):
     def connect(self):
         self.bridge.connect(self.port.device, 1)
         self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
+
+    def post_native_lifecycle_event(self, payload, manager):
+        handler = bridge.Handler.__new__(bridge.Handler)
+        encoded = json.dumps(payload).encode()
+        handler.headers = {"Content-Type": "application/json", "Content-Length": str(len(encoded))}
+        handler.path = "/api/v1/events"
+        handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+        handler._guard = lambda app=False: True
+        handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+        handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+        with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", manager):
+            handler.do_POST()
+        self.assertEqual(handler.response_code, 204)
+        return manager.status()
+
+    def make_lifecycle_manager(self, mode, focus_path=None):
+        self.agent_capable = True
+        manager = bridge.AgentLifecycleManager(
+            lambda state, timeout: self.bridge.set_state(state, timeout, lifecycle=True),
+            self.bridge.is_connected, self.bridge.get_timeout,
+            mode_config_path=focus_path,
+            send_agent_state=lambda state, agent, timeout: self.bridge.set_state(
+                state, timeout, lifecycle=True, agent=agent),
+            send_display_state=lambda state, agent, timeout, display: self.bridge.set_state(
+                state, timeout, lifecycle=True, agent=agent, display=display))
+        self.addCleanup(manager.close)
+        self.bridge.lifecycle = manager
+        manager.configure(mode)
+        self.connect()
+        return manager
+
+    def assert_native_usb_delivery(self, manager, source, hook_event, state, agent,
+                                   session_id="opaque-session"):
+        raw = {"hook_event_name": hook_event, "session_id": session_id,
+               "cwd": "/Users/example/work/project"}
+        payload = sanitized_claude_event(raw) if source == "claude-code" else sanitized_codex_event(raw)
+        self.assertNotIn("/Users/example", json.dumps(payload))
+        self.post_native_lifecycle_event(payload, manager)
+        self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == state and
+                                     manager.status()["confirmed_agent"] == agent),
+                        manager.status())
+        writes = [json.loads(data) for data in self.device.writes]
+        matching = [item for item in writes if item.get("type") == "set_state" and
+                    item.get("state") == state and item.get("agent") == agent]
+        self.assertTrue(matching, writes)
+        status = manager.status()
+        self.assertEqual(status["desired_state"], state)
+        self.assertEqual(status["desired_agent"], agent)
+        self.assertIsNotNone(status["displayed_session"])
+        self.assertTrue(any(card["displayed"] for card in status["sessions"]))
 
     def test_auto_selection_uses_serial_metadata_not_mac_port_names(self):
         self.bridge.connect(timeout_seconds=1)
@@ -246,8 +303,10 @@ class BridgeTests(unittest.TestCase):
         self.connect()
         self.assertEqual(self.bridge.firmware, "0.9.0-agent-display")
         self.assertTrue(self.bridge.status()["agent_identity_supported"])
-        self.assertEqual(self.bridge.status()["hello_capabilities_received"], ["agent_identity", "permission_ui"])
-        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"], ["agent_identity", "permission_ui"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_received"],
+                         ["agent_identity", "permission_ui", "multi_session_display"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"],
+                         ["agent_identity", "permission_ui", "multi_session_display"])
         self.assertFalse(self.bridge.permission_scope_display_supported)
         codex = self.bridge.set_state("THINKING", 1, agent="CODEX")
         claude = self.bridge.set_state("THINKING", 1, agent="CLAUDE_CODE")
@@ -262,7 +321,8 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(self.bridge.permission_ui_supported)
         self.assertTrue(self.bridge.permission_scope_display_supported)
         self.assertEqual(self.bridge.status()["hello_capabilities_recognized"],
-                         ["agent_identity", "permission_ui", "permission_scope_display"])
+                         ["agent_identity", "permission_ui", "multi_session_display",
+                          "permission_scope_display"])
 
     def test_review_only_permission_is_capability_gated_and_transmitted(self):
         self.fake_firmware = "0.9.3-interactive-companion"
@@ -579,6 +639,7 @@ class BridgeTests(unittest.TestCase):
             @staticmethod
             def note_manual_confirmation(state, agent=None): pass
         with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", ManualLifecycle):
+            self.agent_capable = True
             self.bridge.connect(self.port.device, 1)
             self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
             def invoke(payload):
@@ -595,7 +656,7 @@ class BridgeTests(unittest.TestCase):
                 handler.do_POST()
                 return handler.response_code, json.loads(handler.wfile.getvalue())
             code, body = invoke({"state":"WORKING","timeout_seconds":1})
-            self.assertEqual(code, 200)
+            self.assertEqual(code, 200, body)
             self.assertEqual(body["result"], "CONFIRMED WORKING")
             before = len(self.device.writes)
             code, body = invoke({"state":"PURPLE"})
@@ -713,6 +774,148 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == "THINKING"))
         self.assertEqual(self.bridge.status()["last_confirmed_state"], "THINKING")
 
+    def test_native_claude_payload_reaches_serialized_usb_ack(self):
+        manager = self.make_lifecycle_manager("CLAUDE_CODE")
+        self.assert_native_usb_delivery(manager, "claude-code", "UserPromptSubmit",
+                                        "THINKING", "CLAUDE_CODE")
+
+    def test_native_codex_payload_reaches_serialized_usb_ack(self):
+        manager = self.make_lifecycle_manager("CODEX")
+        self.assert_native_usb_delivery(manager, "codex", "UserPromptSubmit",
+                                        "THINKING", "CODEX")
+
+    def test_auto_focus_initializes_and_dispatches_native_claude_event(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.agent_capable = True
+            manager = self.make_lifecycle_manager("AUTO", directory + "/preferences.json")
+            manager.configure_focus(dwell_ms=0)
+            self.assertEqual(manager.status()["session_focus"]["mode"], "AUTO_FOCUS")
+            self.assert_native_usb_delivery(manager, "claude-code", "UserPromptSubmit",
+                                            "THINKING", "CLAUDE_CODE")
+
+    def test_auto_focus_prioritizes_waiting_codex_and_dispatches_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.make_lifecycle_manager("AUTO", directory + "/preferences.json")
+            manager.configure_focus(dwell_ms=0)
+            self.assert_native_usb_delivery(manager, "claude-code", "UserPromptSubmit",
+                                            "THINKING", "CLAUDE_CODE", "claude-session")
+            self.assert_native_usb_delivery(manager, "codex", "PermissionRequest",
+                                            "WAITING_USER", "CODEX", "codex-session")
+
+    def test_session_lock_persists_preference_and_dispatches_locked_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = directory + "/preferences.json"
+            manager = self.make_lifecycle_manager("AUTO", config)
+            manager.configure_focus(dwell_ms=0)
+            raw = {"hook_event_name": "UserPromptSubmit", "session_id": "claude-session"}
+            payload = sanitized_claude_event(raw)
+            self.post_native_lifecycle_event(payload, manager)
+            self.assertTrue(self.wait_for(lambda: manager.status()["sessions"]))
+            card = manager.status()["sessions"][0]
+            manager.configure_focus(session={"source": "claude-code", "session_id": card["session_id"]})
+            self.assertEqual(manager.status()["session_focus"]["mode"], "SESSION_LOCK")
+            self.assert_native_usb_delivery(manager, "claude-code", "UserPromptSubmit",
+                                            "THINKING", "CLAUDE_CODE", "claude-session")
+            self.assert_native_usb_delivery(manager, "claude-code", "Stop",
+                                            "DONE", "CLAUDE_CODE", "claude-session")
+
+    def test_session_lock_change_dispatches_even_when_agent_and_state_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.make_lifecycle_manager("CLAUDE_CODE", directory + "/preferences.json")
+            manager.configure_focus(dwell_ms=0)
+            first = sanitized_claude_event({"hook_event_name": "UserPromptSubmit", "session_id": "first"})
+            self.post_native_lifecycle_event(first, manager)
+            self.assertTrue(self.wait_for(lambda: manager.status()["confirmed_state"] == "THINKING"))
+            second = sanitized_claude_event({"hook_event_name": "UserPromptSubmit", "session_id": "second"})
+            self.post_native_lifecycle_event(second, manager)
+            self.assertTrue(self.wait_for(lambda: len(manager.status()["sessions"]) == 2))
+            cards = manager.status()["sessions"]
+            target = next(card for card in cards if card["session_id"] == second["session_id"])
+            before = len([data for data in self.device.writes
+                          if json.loads(data).get("type") == "set_state"])
+            manager.configure_focus(session={"source": "claude-code", "session_id": target["session_id"]})
+            self.assertTrue(self.wait_for(lambda: len([data for data in self.device.writes
+                if json.loads(data).get("type") == "set_state"]) > before))
+            command = [json.loads(data) for data in self.device.writes
+                       if json.loads(data).get("type") == "set_state"][-1]
+            self.assertEqual(command["state"], "THINKING")
+            self.assertEqual(command["agent"], "CLAUDE_CODE")
+            self.assertEqual(command["session_id"], target["session_id"])
+            self.assertEqual(command["active_session_count"], 2)
+            self.assertEqual(command["selected_session_position"], 2)
+            self.assertEqual(command["focus_mode"], "SESSION_LOCK")
+            self.assertTrue(command["project"])
+            self.assertEqual(manager.status()["session_focus"]["selected_session"]["session_id"],
+                             target["session_id"])
+            third = sanitized_claude_event({"hook_event_name": "UserPromptSubmit",
+                                             "session_id": "third", "cwd": "/Users/example/work/project"})
+            self.post_native_lifecycle_event(third, manager)
+            self.assertTrue(self.wait_for(lambda: json.loads(self.device.writes[-1]).get(
+                "active_session_count") == 3))
+            count_only_update = json.loads(self.device.writes[-1])
+            self.assertEqual(count_only_update["session_id"], target["session_id"])
+            self.assertEqual(count_only_update["focus_mode"], "SESSION_LOCK")
+
+    def test_empty_registry_manual_mode_and_usb_reconnect_sync_full_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.agent_capable = True
+            manager = self.make_lifecycle_manager("AUTO", directory + "/preferences.json")
+            self.assertTrue(self.wait_for(lambda: any(
+                json.loads(row).get("type") == "set_state" for row in self.device.writes)))
+            empty = [json.loads(row) for row in self.device.writes
+                     if json.loads(row).get("type") == "set_state"][-1]
+            self.assertEqual((empty["active_session_count"], empty["selected_session_position"],
+                              empty["session_id"], empty["focus_mode"]),
+                             (0, 0, "none", "AUTO_FOCUS"))
+            self.assertTrue(self.wait_for(lambda: manager.status()["pending_state"] is None))
+            manager.configure("MANUAL")
+            self.assertTrue(self.wait_for(lambda: json.loads(self.device.writes[-1]).get(
+                "focus_mode") == "MANUAL"))
+            manual = json.loads(self.device.writes[-1])
+            self.assertEqual((manual["project"], manual["session_id"],
+                              manual["active_session_count"], manual["selected_session_position"]),
+                             ("", "none", 0, 0))
+
+            manager.configure("AUTO")
+            manager.configure_focus(dwell_ms=0)
+            event = sanitized_claude_event({"hook_event_name": "UserPromptSubmit",
+                                             "session_id": "reconnect-session",
+                                             "cwd": "/tmp/reconnect-project"})
+            self.post_native_lifecycle_event(event, manager)
+            self.assertTrue(self.wait_for(lambda: manager.status()["displayed_session"] is not None))
+            selected = manager.status()["displayed_session"]["session_id"]
+            self.bridge.disconnect()
+            self.connect()
+            self.assertTrue(self.wait_for(lambda: manager.status()["displayed_session"] is not None))
+            sync = [json.loads(row) for row in self.device.writes
+                    if json.loads(row).get("type") == "set_state"][-1]
+            self.assertEqual(sync["session_id"], selected)
+            self.assertEqual(sync["project"], "reconnect-project")
+
+    def test_display_snapshot_bounds_reject_oversized_and_invalid_positions(self):
+        self.agent_capable = True
+        self.connect()
+        base = {"project": "sample", "session_id": "cc-opaque",
+                "active_session_count": 2, "selected_session_position": 2,
+                "focus_mode": "AUTO_FOCUS"}
+        result = self.bridge.set_state("WORKING", 1, agent="CLAUDE_CODE", display=base)
+        self.assertEqual(result["display"], base)
+        for invalid in (
+                dict(base, project="x" * 20),
+                dict(base, active_session_count=1, selected_session_position=2),
+                dict(base, focus_mode="MANUAL"),
+                dict(base, session_id="x" * 40)):
+            with self.assertRaises(ValueError):
+                self.bridge.set_state("WORKING", 1, display=invalid)
+
+    def test_mode_filters_other_agent_events_without_serial_dispatch(self):
+        manager = self.make_lifecycle_manager("CLAUDE_CODE")
+        before = len([item for item in self.device.writes if json.loads(item).get("type") == "set_state"])
+        payload = sanitized_codex_event({"hook_event_name": "UserPromptSubmit", "session_id": "x"})
+        self.post_native_lifecycle_event(payload, manager)
+        self.assertEqual(manager.status()["active_sessions"], 0)
+        self.assertEqual(len([item for item in self.device.writes if json.loads(item).get("type") == "set_state"]), before)
+
     def test_lifecycle_mode_endpoint_accepts_one_backend_mode(self):
         class FakeLifecycle:
             def __init__(self): self.mode = "MANUAL"
@@ -738,6 +941,62 @@ class BridgeTests(unittest.TestCase):
             code, error = invoke({"mode":"MANUAL", "enabled":False})
             self.assertEqual(code, 400)
             self.assertIn("exactly one field", error["error"])
+
+    def test_session_focus_endpoint_uses_authenticated_application_guard(self):
+        class FakeLifecycle:
+            def __init__(self): self.request = None
+            def configure_focus(self, session=None):
+                self.request = session
+                return {"mode": "SESSION_LOCK" if session else "AUTO_FOCUS"}
+        manager = FakeLifecycle()
+        def invoke(payload):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            encoded = json.dumps(payload).encode()
+            handler.headers = {"Content-Type":"application/json", "Content-Length":str(len(encoded))}
+            handler.path = "/api/v1/session-focus"
+            handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+            guarded = []
+            handler._guard = lambda app=False: guarded.append(app) or True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+            handler.do_POST()
+            return handler.response_code, json.loads(handler.wfile.getvalue()), guarded
+        with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", manager):
+            code, result, guarded = invoke({
+                "session":{"source":"claude-code", "session_id":"cc-pseudonymous"}})
+            self.assertEqual(code, 200)
+            self.assertEqual(guarded, [True])
+            self.assertEqual(manager.request,
+                {"source":"claude-code", "session_id":"cc-pseudonymous"})
+            code, error, _ = invoke({"session":{"source":"claude-code", "path":"/"}})
+            self.assertEqual(code, 400)
+            self.assertIn("session must identify", error["error"])
+
+    def test_ended_session_endpoints_require_authenticated_requests(self):
+        class FakeLifecycle:
+            def __init__(self): self.calls = []
+            def remove_ended_session(self, source, session_id):
+                self.calls.append(("remove", source, session_id)); return {"removed": 1}
+            def clear_ended_sessions(self):
+                self.calls.append(("clear",)); return {"removed": 2}
+        manager = FakeLifecycle()
+        def invoke(path, payload):
+            handler = bridge.Handler.__new__(bridge.Handler)
+            encoded = json.dumps(payload).encode()
+            handler.headers = {"Content-Type":"application/json", "Content-Length":str(len(encoded))}
+            handler.path = path
+            handler.rfile = io.BytesIO(encoded); handler.wfile = io.BytesIO()
+            guarded = []
+            handler._guard = lambda app=False: guarded.append(app) or True
+            handler.send_response = lambda code, message=None: setattr(handler, "response_code", code)
+            handler.send_header = lambda *args: None; handler.end_headers = lambda: None
+            with patch.object(bridge, "lifecycle", manager): handler.do_POST()
+            return handler.response_code, json.loads(handler.wfile.getvalue()), guarded
+        code, result, guarded = invoke("/api/v1/sessions/remove",
+                                       {"source":"codex", "session_id":"cx-ended"})
+        self.assertEqual((code, result["removed"], guarded), (200, 1, [True]))
+        code, result, guarded = invoke("/api/v1/sessions/clear-ended", {})
+        self.assertEqual((code, result["removed"], guarded), (200, 2, [True]))
 
     def test_application_rest_api_requires_loopback_and_local_token(self):
         handler = bridge.Handler.__new__(bridge.Handler)

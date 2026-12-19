@@ -22,6 +22,16 @@ python3 -m unittest discover -s host -p 'test_*.py' -v
 
 On Windows PowerShell, use `py -3 -m unittest discover -s host -p "test_*.py" -v`.
 
+## Dashboard regression tests
+
+With Node.js 18 or newer, run the focused Control Center checks:
+
+```bash
+node --test host/dashboard/test_dashboard.js
+```
+
+These cover the production dashboard controls, single status polling, lock-icon session focus, active/ended session management, manual-mode visibility, and theme behavior.
+
 ## Firmware host-side tests
 
 The hardware-independent C++ tests use a compiler with C++11 support. The following commands match the repository tests; output binaries are written under `/tmp` on macOS/Linux:
@@ -46,7 +56,7 @@ python3 test/generate_eye_previews.py
 python3 test/generate_permission_preview.py
 ```
 
-The legacy comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). The current renderer preview, including agent names and state icons for all nine states and three styles, is [agent-display-0.9.0.png](previews/agent-display-0.9.0.png). Permission-screen previews include [M4.3b](previews/interactive-companion-m4.3b.png) and [M4.3d categories](previews/m4.3d-permission-categories.png); the latter renders every fixed review category with the firmware display code. The eye generator also refreshes the nine SVG display examples and banner. Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
+The legacy comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). The current renderer preview, including agent, project, session focus and state icons for all nine states and three styles, is [agent-display-0.10.0.png](previews/agent-display-0.10.0.png). The [multi-session display comparison](previews/multi-session-display-0.10.0.png) shows Auto Focus, Session Lock and MANUAL. Permission-screen previews include [M4.3b](previews/interactive-companion-m4.3b.png) and [M4.3d categories](previews/m4.3d-permission-categories.png). The eye generator also refreshes the nine SVG display examples and banner using the firmware renderer. Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
 
 ## Build and upload
 

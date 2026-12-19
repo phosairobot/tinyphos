@@ -206,6 +206,15 @@ class PermissionApprovalTests(unittest.TestCase):
                            claude_permission_projects=[])
         self.assertEqual(self.manager.process(self.request())["outcome"], "PROJECT_NOT_INSTALLED")
 
+    def test_unregistered_canonical_project_abstains_before_usb_and_keeps_native_fallback(self):
+        other_root = str((Path(self.temp.name) / "other project").resolve())
+        request = {**self.request(), "project_root": other_root}
+        result = self.manager.process(request)
+        self.assertEqual(result["outcome"], "PROJECT_NOT_INSTALLED")
+        self.assertIsNone(result["decision"])
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.manager.status()["pending"])
+
     def test_codex_is_independently_disabled_and_shares_single_pending_device_request(self):
         from integrations.codex.permission_adapter import normalize_request
         native = {"hook_event_name": "PermissionRequest", "session_id": "codex-session",

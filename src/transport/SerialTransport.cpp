@@ -133,7 +133,30 @@ void SerialTransport::processLine(uint32_t now) {
       queueError(message.id,"INVALID_AGENT");
       return;
     }
-    if (!stateHandler_ || !stateHandler_(nextState,identity,stateHandlerContext_)) {
+    const uint8_t displayFields=(message.hasProject?1:0)+(message.hasSessionId?1:0)+
+        (message.hasFocusMode?1:0)+(message.hasActiveSessionCount?1:0)+
+        (message.hasSelectedSessionPosition?1:0);
+    if (displayFields && displayFields!=5) {
+      remember(message.id,nullptr,"INVALID_DISPLAY"); queueError(message.id,"INVALID_DISPLAY"); return;
+    }
+    if (message.hasFocusMode && strcmp(message.focusMode,"AUTO_FOCUS") &&
+        strcmp(message.focusMode,"SESSION_LOCK") && strcmp(message.focusMode,"MANUAL")) {
+      remember(message.id,nullptr,"INVALID_DISPLAY"); queueError(message.id,"INVALID_DISPLAY"); return;
+    }
+    if (displayFields && (message.selectedSessionPosition>message.activeSessionCount ||
+        (!strcmp(message.focusMode,"MANUAL") &&
+         (message.project[0] || strcmp(message.sessionId,"none") || message.activeSessionCount ||
+          message.selectedSessionPosition)) ||
+        (strcmp(message.focusMode,"MANUAL") && !strcmp(message.sessionId,"none") &&
+         message.selectedSessionPosition!=0))) {
+      remember(message.id,nullptr,"INVALID_DISPLAY"); queueError(message.id,"INVALID_DISPLAY"); return;
+    }
+    if (message.hasSessionId && (!serialProtocolSafeId(message.sessionId) || strlen(message.sessionId)>39)) {
+      remember(message.id,nullptr,"INVALID_DISPLAY"); queueError(message.id,"INVALID_DISPLAY"); return;
+    }
+    if (message.hasProject) for (const unsigned char* p=reinterpret_cast<const unsigned char*>(message.project);*p;p++)
+      if (*p<32 || *p>=127) { remember(message.id,nullptr,"INVALID_DISPLAY"); queueError(message.id,"INVALID_DISPLAY"); return; }
+    if (!stateHandler_ || !stateHandler_(nextState,identity,message,stateHandlerContext_)) {
       remember(message.id,nullptr,"STATE_HANDLER_UNAVAILABLE");
       queueError(message.id,"STATE_HANDLER_UNAVAILABLE");
       return;
@@ -141,12 +164,12 @@ void SerialTransport::processLine(uint32_t now) {
     const char* canonical=AgentStateMachine::stateToString(nextState);
     const char* wireAgent=agentIdentityWireName(identity);
     remember(message.id,canonical,nullptr,wireAgent);
-    queueStateAck(message.id,canonical,wireAgent);
+    queueStateAck(message.id,canonical,wireAgent,false,&message);
     return;
   }
   if (!strcmp(message.type,"permission_request") || !strcmp(message.type,"permission_notice")) {
     const bool notice=!strcmp(message.type,"permission_notice");
-    if (!message.hasRequestId || !message.hasSessionId || !message.hasAgent ||
+    if (!message.hasRequestId || !message.hasSessionId || strlen(message.sessionId)>24 || !message.hasAgent ||
         !serialProtocolSafeId(message.requestId) || !serialProtocolSafeId(message.sessionId) ||
         (strcmp(message.agent,"CODEX") && strcmp(message.agent,"CLAUDE_CODE")) ||
         message.hasChoice || (notice && (!message.hasOperation || !message.hasProject ||
@@ -161,7 +184,7 @@ void SerialTransport::processLine(uint32_t now) {
     return;
   }
   if (!strcmp(message.type,"permission_cancel")) {
-    if (!message.hasRequestId || !message.hasSessionId || !serialProtocolSafeId(message.requestId) ||
+    if (!message.hasRequestId || !message.hasSessionId || strlen(message.sessionId)>24 || !serialProtocolSafeId(message.requestId) ||
         !serialProtocolSafeId(message.sessionId) || !permissionHandler_ ||
         !permissionHandler_(message,permissionHandlerContext_)) {
       remember(message.id,nullptr,"INVALID_PERMISSION_CANCEL"); queueError(message.id,"INVALID_PERMISSION_CANCEL");
@@ -197,7 +220,7 @@ void SerialTransport::remember(const char* id,const char* state,const char* erro
 void SerialTransport::queueAck(const char* id,bool duplicate,bool hello) {
   char out[TxMessageCapacity];
   if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"duplicate\":true}",id);
-  else if (hello) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\",\"permission_categories\",\"permission_notice\"]}",id,AppConfig::FirmwareVersion);
+  else if (hello) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\",\"permission_categories\",\"permission_notice\",\"multi_session_display\"]}",id,AppConfig::FirmwareVersion);
   else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"%s\"}",id,AppConfig::FirmwareVersion);
   queueText(out);
 }
@@ -237,9 +260,13 @@ bool SerialTransport::sendPermissionCancel(const char* requestId,const char* ses
   return true;
 }
 
-void SerialTransport::queueStateAck(const char* id,const char* state,const char* agent,bool duplicate) {
+void SerialTransport::queueStateAck(const char* id,const char* state,const char* agent,bool duplicate,
+                                    const SerialProtocolMessage* display) {
   char out[TxMessageCapacity];
-  if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\",\"agent\":\"%s\",\"duplicate\":true}",id,state,agent);
+  if (display && display->hasFocusMode && display->hasActiveSessionCount &&
+      display->hasSelectedSessionPosition && display->hasSessionId)
+    snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\",\"agent\":\"%s\",\"session_id\":\"%s\",\"active_session_count\":%u,\"selected_session_position\":%u,\"focus_mode\":\"%s\"%s}",id,state,agent,display->sessionId,display->activeSessionCount,display->selectedSessionPosition,display->focusMode,duplicate?",\"duplicate\":true":"");
+  else if (duplicate) snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\",\"agent\":\"%s\",\"duplicate\":true}",id,state,agent);
   else snprintf(out,sizeof(out),"{\"v\":1,\"id\":\"%s\",\"type\":\"ack\",\"state\":\"%s\",\"agent\":\"%s\"}",id,state,agent);
   queueText(out);
 }

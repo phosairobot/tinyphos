@@ -8,7 +8,7 @@ enum class BridgeState : uint8_t { Disconnected, Handshaking, Connected };
 
 class SerialTransport {
  public:
-  using StateHandler = bool (*)(AgentState state,AgentIdentity agent,void* context);
+  using StateHandler = bool (*)(AgentState state,AgentIdentity agent,const SerialProtocolMessage& message,void* context);
   using PermissionHandler = bool (*)(const SerialProtocolMessage& message,void* context);
   void begin();
   void update(uint32_t now);
@@ -57,7 +57,8 @@ class SerialTransport {
   void processLine(uint32_t now);
   void queueError(const char* id,const char* code);
   void queueAck(const char* id,bool duplicate=false,bool hello=false);
-  void queueStateAck(const char* id,const char* state,const char* agent,bool duplicate=false);
+  void queueStateAck(const char* id,const char* state,const char* agent,bool duplicate=false,
+                     const SerialProtocolMessage* display=nullptr);
   void queuePermissionAck(const char* id,bool duplicate=false,bool cancel=false,bool notice=false);
   void queueStatus(const char* id);
   void queueText(const char* text);

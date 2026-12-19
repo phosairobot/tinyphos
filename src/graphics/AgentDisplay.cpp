@@ -3,6 +3,7 @@
 namespace {
 constexpr uint16_t Black=TFT_BLACK;
 constexpr uint16_t AgentGray=0xBDF7;
+constexpr uint16_t MutedGray=0x7BEF;
 constexpr int16_t CenterX=160;
 
 void drawCheck(TFT_eSPI& display,int16_t cx,int16_t cy,uint16_t color) {
@@ -80,8 +81,43 @@ void AgentDisplay::setState(AgentState state,uint16_t color) {
   }
 }
 
+void AgentDisplay::setProject(const char* project) {
+  char bounded[sizeof(project_)]{};
+  if (project) {
+    size_t i=0;
+    for (;i<sizeof(bounded)-1 && project[i];++i) {
+      const unsigned char c=static_cast<unsigned char>(project[i]);
+      bounded[i]=(c>=32 && c<127)?static_cast<char>(c):'?';
+    }
+    if (project[i] && i>=sizeof(bounded)-1) {
+      bounded[sizeof(bounded)-2]='~';
+      bounded[sizeof(bounded)-1]='\0';
+    }
+  }
+  if (strncmp(project_,bounded,sizeof(project_))) {
+    memcpy(project_,bounded,sizeof(project_));
+    projectDirty_=true;
+  }
+}
+
+void AgentDisplay::setSessions(uint8_t activeCount,uint8_t selectedPosition,const char* focusMode) {
+  const uint8_t boundedCount=activeCount>99?99:activeCount;
+  const uint8_t boundedPosition=selectedPosition>boundedCount?boundedCount:selectedPosition;
+  char boundedFocus[sizeof(focusMode_)]="MANUAL";
+  if (focusMode && (!strcmp(focusMode,"AUTO_FOCUS") || !strcmp(focusMode,"SESSION_LOCK")))
+    strncpy(boundedFocus,focusMode,sizeof(boundedFocus)-1);
+  if (activeCount_!=boundedCount || selectedPosition_!=boundedPosition ||
+      strcmp(focusMode_,boundedFocus)) {
+    activeCount_=boundedCount;
+    selectedPosition_=boundedPosition;
+    strncpy(focusMode_,boundedFocus,sizeof(focusMode_)-1);
+    focusMode_[sizeof(focusMode_)-1]='\0';
+    sessionsDirty_=true;
+  }
+}
+
 void AgentDisplay::invalidate() {
-  agentDirty_=stateDirty_=true;
+  agentDirty_=stateDirty_=projectDirty_=sessionsDirty_=true;
 }
 
 void AgentDisplay::update() {
@@ -92,15 +128,67 @@ void AgentDisplay::update() {
     const char* name=agentIdentityName(identity_);
     const int16_t width=display_->textWidth(name,2);
     display_->drawString(name,(320-width)/2,3,2);
+    drawProject();
     agentDirty_=false;
     ++agentDrawCount_;
   }
   if (stateDirty_) {
     display_->fillRect(0,FooterTop,320,FooterHeight,Black);
     drawIcon();
+    drawSessions();
     stateDirty_=false;
     ++iconDrawCount_;
   }
+  if (projectDirty_) drawProject();
+  if (sessionsDirty_) drawSessions();
+}
+
+void AgentDisplay::drawProject() {
+  if (!display_) return;
+  display_->fillRect(0,20,320,16,Black);
+  if (project_[0]) {
+    char visible[sizeof(project_)];
+    strncpy(visible,project_,sizeof(visible)-1);
+    visible[sizeof(visible)-1]='\0';
+    while (strlen(visible) && display_->textWidth(visible,1)>308) {
+      const size_t n=strlen(visible);
+      visible[n-1]='\0';
+      if (n>1) visible[n-2]='~';
+    }
+    display_->setTextColor(MutedGray,Black);
+    const int16_t width=display_->textWidth(visible,1);
+    display_->drawString(visible,(320-width)/2,24,1);
+  }
+  projectDirty_=false;
+  ++projectDrawCount_;
+}
+
+void AgentDisplay::drawSessions() {
+  if (!display_) return;
+  display_->fillRect(0,FooterTop+FooterHeight-17,320,17,Black);
+  if (strcmp(focusMode_,"MANUAL")) {
+    char count[12];
+    snprintf(count,sizeof(count),"%u sess",static_cast<unsigned>(activeCount_));
+    display_->setTextColor(AgentGray,Black);
+    display_->drawString(count,3,FooterTop+FooterHeight-14,1);
+    const char* focus=!strcmp(focusMode_,"SESSION_LOCK")?"LOCK":"AUTO";
+    const int16_t fw=display_->textWidth(focus,1);
+    display_->drawString(focus,317-fw,FooterTop+FooterHeight-14,1);
+    if (activeCount_) {
+      const uint8_t slots=activeCount_>7?7:activeCount_;
+      const uint8_t selected=activeCount_>7
+          ? static_cast<uint8_t>((static_cast<uint16_t>(selectedPosition_?selectedPosition_-1:0)*6)/
+                                 (activeCount_-1))
+          : static_cast<uint8_t>(selectedPosition_?selectedPosition_-1:255);
+      const int16_t start=CenterX-static_cast<int16_t>(slots-1)*6/2;
+      for (uint8_t i=0;i<slots;i++) {
+        const uint16_t dot=(i==selected && selectedPosition_)?color_:MutedGray;
+        display_->fillCircle(start+i*6,FooterTop+FooterHeight-8,2,dot);
+      }
+    }
+  }
+  sessionsDirty_=false;
+  ++sessionsDrawCount_;
 }
 
 void AgentDisplay::drawIcon() {

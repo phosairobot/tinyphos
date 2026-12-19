@@ -7,11 +7,15 @@
 #include <iostream>
 
 TestSerial Serial;
-struct Context { AgentStateMachine machine; AgentIdentity identity=AgentIdentity::TinyPhos; unsigned calls=0; unsigned permissionCalls=0; unsigned noticeCalls=0; bool permissionActive=false; bool noticeActive=false; char request[25]{},session[25]{},category[24]{}; };
-bool handleState(AgentState state,AgentIdentity identity,void* context) {
+struct Context { AgentStateMachine machine; AgentIdentity identity=AgentIdentity::TinyPhos; unsigned calls=0; unsigned permissionCalls=0; unsigned noticeCalls=0; bool permissionActive=false; bool noticeActive=false; char request[25]{},session[25]{},category[24]{},displaySession[25]{},project[20]{},focus[16]{}; uint8_t count=0,position=0; };
+bool handleState(AgentState state,AgentIdentity identity,const SerialProtocolMessage& message,void* context) {
   Context* value=static_cast<Context*>(context);
   value->machine.setState(state);
   value->identity=identity;
+  if (message.hasSessionId) strncpy(value->displaySession,message.sessionId,sizeof(value->displaySession)-1);
+  if (message.hasProject) strncpy(value->project,message.project,sizeof(value->project)-1);
+  if (message.hasFocusMode) strncpy(value->focus,message.focusMode,sizeof(value->focus)-1);
+  value->count=message.activeSessionCount; value->position=message.selectedSessionPosition;
   ++value->calls;
   return true;
 }
@@ -51,10 +55,9 @@ int main() {
   Serial.feed("{\"v\":1,\"id\":\"h1\",\"type\":\"hello\"}\n");
   transport.update(1);
   const std::string expectedHelloAck=std::string("{\"v\":1,\"id\":\"h1\",\"type\":\"ack\",\"device\":\"tinyPhos\",\"firmware\":\"")+
-    AppConfig::FirmwareVersion+"\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\",\"permission_categories\",\"permission_notice\"]}\n";
+    AppConfig::FirmwareVersion+"\",\"capabilities\":[\"agent_identity\",\"permission_ui\",\"permission_scope_display\",\"permission_review_only\",\"permission_categories\",\"permission_notice\",\"multi_session_display\"]}\n";
   assert(Serial.output==expectedHelloAck); // Full production parse -> queueAck -> TX queue -> USB flush path.
   Serial.clearOutput();
-
   const char* command="{\"v\":1,\"id\":\"s1\",\"type\":\"set_state\",\"state\":\"THINKING\"}\n";
   Serial.feed(command); transport.update(2);
   assert(context.machine.getState()==AgentState::THINKING);
@@ -87,6 +90,23 @@ int main() {
   transport.update(8);
   assert(context.calls==2);
   assert(Serial.output.find("\"code\":\"INVALID_AGENT\"")!=std::string::npos);
+  Serial.clearOutput();
+
+  Serial.feed("{\"v\":1,\"id\":\"snap1\",\"type\":\"set_state\",\"state\":\"THINKING\",\"agent\":\"CODEX\",\"project\":\"sample-project\",\"session_id\":\"cx-first\",\"active_session_count\":2,\"selected_session_position\":1,\"focus_mode\":\"AUTO_FOCUS\"}\n");
+  for (uint32_t now=9;now<14;++now) transport.update(now);
+  assert(context.calls==3 && !strcmp(context.displaySession,"cx-first"));
+  assert(!strcmp(context.project,"sample-project") && context.count==2 && context.position==1);
+  assert(Serial.output.find("\"session_id\":\"cx-first\"")!=std::string::npos);
+  assert(Serial.output.find("\"focus_mode\":\"AUTO_FOCUS\"")!=std::string::npos);
+  Serial.clearOutput();
+  Serial.feed("{\"v\":1,\"id\":\"snap2\",\"type\":\"set_state\",\"state\":\"THINKING\",\"agent\":\"CODEX\",\"project\":\"sample-project\",\"session_id\":\"cx-second\",\"active_session_count\":2,\"selected_session_position\":2,\"focus_mode\":\"SESSION_LOCK\"}\n");
+  for (uint32_t now=14;now<19;++now) transport.update(now);
+  assert(context.calls==4 && !strcmp(context.displaySession,"cx-second"));
+  assert(context.position==2 && !strcmp(context.focus,"SESSION_LOCK"));
+  Serial.clearOutput();
+  Serial.feed("{\"v\":1,\"id\":\"snap-bad\",\"type\":\"set_state\",\"state\":\"IDLE\",\"focus_mode\":\"UNSAFE\"}\n");
+  for (uint32_t now=19;now<24;++now) transport.update(now);
+  assert(context.calls==4 && Serial.output.find("INVALID_DISPLAY")!=std::string::npos);
   Serial.clearOutput();
 
   const char* permission="{\"v\":1,\"id\":\"p1\",\"type\":\"permission_request\",\"request_id\":\"req1\",\"session_id\":\"sess1\",\"agent\":\"CLAUDE_CODE\",\"operation\":\"Review required\",\"project\":\"sample\",\"review_only\":true,\"category\":\"git_pull\",\"expires_in_s\":45}\n";

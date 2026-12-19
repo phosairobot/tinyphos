@@ -156,23 +156,12 @@ def update_file(path, install, project, interpreter=None, adapter=None):
     return path
 
 
-def _register_project(project, install):
-    # Preferences are shared storage only; each agent has an independent key.
+def _register_project(project, install, preference_path=None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from lifecycle import default_mode_config_path
-    from preferences import load_preferences, update_preferences
-    path = default_mode_config_path()
-    preferences = load_preferences(path)
-    projects = preferences.get("codex_permission_projects", [])
-    if not isinstance(projects, list):
-        projects = []
-    root = str(Path(project).resolve())
-    updated = sorted(set(item for item in projects if isinstance(item, str)) | ({root} if install else set()))
-    if not install:
-        updated = [item for item in updated if item != root]
-    update_preferences(path, codex_permission_projects=updated,
-                      codex_permission_hook_version=("native PermissionRequest hooks" if updated
-                                                     else None))
+    from permission_registry import set_project_registered
+    set_project_registered(project, "codex", preference_path or default_mode_config_path(),
+                           install, "native PermissionRequest hooks" if install else None)
 
 
 def main(argv=None):

@@ -23,7 +23,10 @@ class DistributionTests(unittest.TestCase):
             "host/integrations/claude_code/hook_adapter.py", "host/dashboard/index.html",
             "host/host_version.py",
             "include/AgentIdentity.h", "src/graphics/AgentDisplay.cpp",
-            "docs/previews/emotional-eyes-0.8.1.png", "docs/previews/agent-display-0.9.0.png",
+            "docs/previews/emotional-eyes-0.8.1.png", "docs/previews/agent-display-0.10.0.png",
+            "docs/previews/multi-session-display-0.10.0.png",
+            "docs/previews/control-center-m5.3-desktop.svg",
+            "docs/previews/control-center-m5.3-mobile.svg",
             "test/test_agent_display.cpp", "test/test_eye_expressions.cpp",
             "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "assets/tinyphos-banner.svg",
             "assets/eyes/offline.svg", "assets/eyes/idle.svg", "assets/eyes/thinking.svg",
@@ -124,6 +127,7 @@ class DistributionTests(unittest.TestCase):
                 names = zipped.namelist()
             self.assertTrue(all(name.startswith(distribution.ARCHIVE_ROOT + "/") for name in names))
             self.assertFalse(any("private" in name or "backups/" in name for name in names))
+            self.assertFalse(any(name.lower().endswith((".bin", ".elf", ".uf2")) for name in names))
 
     def test_validator_rejects_development_absolute_path_leak(self):
         with tempfile.TemporaryDirectory(prefix="developer workspace ") as temp:

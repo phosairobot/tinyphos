@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from pathlib import Path, PureWindowsPath
 
 try:
     from .compat import BASE_SUPPORTED_EVENTS
@@ -64,6 +65,12 @@ def sanitized_event(payload):
         return None
     event = {"source": "claude-code", "session_id": _session_alias(raw_session),
              "event": raw_event, "event_id": uuid.uuid4().hex}
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip() and len(cwd) <= 4096:
+        candidate = PureWindowsPath(cwd).name if "\\" in cwd else Path(cwd).name
+        label = "".join(char for char in candidate.strip() if char.isprintable())[:48].strip(" .")
+        if label and label not in (".", ".."):
+            event["project_name"] = label
     for field in SAFE_FIELDS:
         value = _safe_optional(payload, field, 96 if field != "tool_name" else 64)
         if value is not None:

@@ -10,6 +10,7 @@ from collections import deque
 from integrations.claude_code.permission_classifier import (
     PRESENTATION_LABELS, classification_is_supported, operation_matches_classification,
 )
+from permission_registry import project_is_registered
 
 
 class PermissionApprovalManager:
@@ -36,11 +37,17 @@ class PermissionApprovalManager:
                       "description": None, "operation": None, "project": None,
                       "review_only": False, "started_at": None, "duration_ms": None}
         self._last_by_source = {}
+        self._last_sequence_by_source = {}
+        self._request_sequence = 0
         self._completed_ids = set()
 
     def _prefs(self):
         from preferences import load_preferences
         return load_preferences(self._preference_path)
+
+    @property
+    def preference_path(self):
+        return self._preference_path
 
     @staticmethod
     def _source_config(source):
@@ -55,8 +62,7 @@ class PermissionApprovalManager:
 
     def project_installed(self, project_root, source="claude-code"):
         config = self._source_config(source)
-        projects = self._prefs().get(config[2], []) if config else []
-        return isinstance(projects, list) and project_root in projects
+        return bool(config and project_is_registered(project_root, source, self._preference_path))
 
     def set_enabled(self, value, source="claude-code"):
         if not isinstance(value, bool):
@@ -78,12 +84,15 @@ class PermissionApprovalManager:
         with self._condition:
             pending = self._active if self._active and self._active.get("source") == source else None
             result = dict(self._last_by_source.get(source, {"outcome": "NONE", "request_id": None,
-                "session_id": None, "description": None, "operation": None, "project": None,
+                "session_id": None, "lifecycle_session_id": None, "source": source,
+                "description": None, "operation": None, "project": None,
                 "review_only": False, "started_at": None, "duration_ms": None}))
             if pending:
                 result.update({
                     "outcome": "PENDING", "request_id": pending["request_id"],
                     "session_id": pending["session_id"], "description": pending["description"],
+                    "lifecycle_session_id": pending.get("lifecycle_session_id"),
+                    "source": pending.get("source"),
                     "operation": pending["operation"], "project": pending["project"],
                     "review_only": pending.get("review_only", False),
                     "started_at": pending["started_at"],
@@ -109,7 +118,21 @@ class PermissionApprovalManager:
             })
             return result
 
+    def active_request(self):
+        """Return only the current physical request correlation for display focus."""
+        with self._condition:
+            if self._active is None:
+                return {}
+            return {"active": True, "source": self._active.get("source"),
+                    "session_id": self._active.get("session_id"),
+                    "lifecycle_session_id": self._active.get("lifecycle_session_id")}
+
     def process(self, request):
+        if isinstance(request, dict):
+            request = dict(request)
+            with self._condition:
+                self._request_sequence += 1
+                request["_manager_sequence"] = self._request_sequence
         source = request.get("source") if isinstance(request, dict) else None
         config = self._source_config(source)
         if not config or not self.enabled(source):
@@ -169,6 +192,7 @@ class PermissionApprovalManager:
                     "review_only", "started_at")}
                 self._last.update({"outcome": "PENDING", "duration_ms": None})
                 self._last_by_source[source] = dict(self._last)
+                self._last_sequence_by_source[source] = pending["_manager_sequence"]
         if busy:
             self._diagnostic("BUSY: another permission request is active or already completed", request)
             return {"decision": None, "outcome": "BUSY"}
@@ -350,9 +374,12 @@ class PermissionApprovalManager:
             "duration_ms": int(max(0, time.monotonic() - started) * 1000) if started else None,
         }
         source = request.get("source", "claude-code")
-        self._last_by_source[source] = record
-        if source == "claude-code":
-            self._last = record
+        sequence = request.get("_manager_sequence", 0)
+        if sequence >= self._last_sequence_by_source.get(source, -1):
+            self._last_by_source[source] = record
+            self._last_sequence_by_source[source] = sequence
+            if source == "claude-code":
+                self._last = record
 
     def _diagnostic(self, reason, request):
         if self._log:

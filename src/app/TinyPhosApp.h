@@ -59,6 +59,7 @@ class TinyPhosApp {
   bool rawNeutralCaptured_=false,rawCalibrationPending_=false,motionInitialized_=false,serialScanDumped_=false;
   bool remoteProfileActive_=false;
   char permissionRequestId_[25]{},permissionSessionId_[25]{},permissionDescription_[65]{};
+  char selectedSessionId_[40]{};
   char permissionOperation_[40]{},permissionProject_[20]{},permissionCategory_[24]{};
   AgentIdentity displayAgent_=AgentIdentity::TinyPhos;
   AgentIdentity permissionAgent_=AgentIdentity::TinyPhos;
@@ -80,10 +81,11 @@ class TinyPhosApp {
   void drawStatus(uint32_t now);
   const char* modeName() const;
   const char* imuCodeName() const;
-  static bool handleRemoteState(AgentState state,AgentIdentity agent,void* context);
+  static bool handleRemoteState(AgentState state,AgentIdentity agent,
+                                const SerialProtocolMessage& message,void* context);
   static bool handlePermissionMessage(const SerialProtocolMessage& message,void* context);
   bool onPermissionMessage(const SerialProtocolMessage& message);
-  bool applyAgentState(AgentState state,AgentIdentity agent);
+  bool applyAgentState(AgentState state,AgentIdentity agent,const SerialProtocolMessage& message);
   void closePermission(bool sendCancel);
   void closeNotice();
   void drawPermissionScreen();

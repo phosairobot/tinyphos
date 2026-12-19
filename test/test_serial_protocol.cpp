@@ -20,6 +20,15 @@ int main() {
   assert(serialProtocolParse(identifiedState,std::strlen(identifiedState),message));
   assert(message.hasState && message.hasAgent);
   assert(std::strcmp(message.agent,"CLAUDE_CODE")==0);
+  const char* displayState="{\"v\":1,\"id\":\"snap1\",\"type\":\"set_state\",\"state\":\"WORKING\",\"agent\":\"CODEX\",\"project\":\"tinyphos\",\"session_id\":\"cx-opaque\",\"active_session_count\":5,\"selected_session_position\":3,\"focus_mode\":\"SESSION_LOCK\"}";
+  assert(serialProtocolParse(displayState,std::strlen(displayState),message));
+  assert(message.hasProject && message.hasSessionId && message.hasFocusMode);
+  assert(message.activeSessionCount==5 && message.selectedSessionPosition==3);
+  assert(!strcmp(message.project,"tinyphos") && !strcmp(message.focusMode,"SESSION_LOCK"));
+  const char* outOfBounds="{\"v\":1,\"id\":\"snap2\",\"type\":\"set_state\",\"active_session_count\":100}";
+  assert(!serialProtocolParse(outOfBounds,std::strlen(outOfBounds),message));
+  const char* fractionalCount="{\"v\":1,\"id\":\"snap3\",\"type\":\"set_state\",\"active_session_count\":1.5}";
+  assert(!serialProtocolParse(fractionalCount,std::strlen(fractionalCount),message));
   const char* longState="{\"v\":1,\"id\":\"s2\",\"type\":\"set_state\",\"state\":\"THINKING_BUT_INVALID_AND_TOO_LONG\"}";
   assert(serialProtocolParse(longState,std::strlen(longState),message));
   assert(message.hasState);

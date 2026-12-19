@@ -8,6 +8,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path, PureWindowsPath
 
 MAX_STDIN = 1024 * 1024
 EVENTS = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
@@ -28,6 +29,12 @@ def sanitized_event(payload):
     key = f"{name}:{session}:{discriminator}".encode("utf-8")
     event = {"source": "codex", "session_id": _session_alias(session), "hook_event_name": name,
              "event_id": "cxevt-" + hashlib.sha256(key).hexdigest()[:24]}
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip() and len(cwd) <= 4096:
+        candidate = PureWindowsPath(cwd).name if "\\" in cwd else Path(cwd).name
+        label = "".join(char for char in candidate.strip() if char.isprintable())[:48].strip(" .")
+        if label and label not in (".", ".."):
+            event["project_name"] = label
     for field in ("tool_name", "tool_use_id"):
         value = payload.get(field)
         if isinstance(value, str) and value and len(value) <= (64 if field == "tool_name" else 96):
