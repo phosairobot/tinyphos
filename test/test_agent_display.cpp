@@ -69,7 +69,7 @@ int main() {
     chrome.setState(state,agentVisualProfile(state).orbitColor565());
     chrome.update();
     assert(chrome.agentDrawCount()==3);
-    assert(chrome.iconDrawCount()==raw+1);
+    assert(chrome.iconDrawCount()==static_cast<uint32_t>(raw)+1U);
   }
   chrome.setAgent(AgentIdentity::ClaudeCode);
   chrome.setState(AgentState::NOTIFICATION,agentVisualProfile(AgentState::NOTIFICATION).orbitColor565());
