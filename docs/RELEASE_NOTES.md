@@ -20,7 +20,7 @@ The host sends the selected session alias, project basename, active session coun
 ### Verification
 
 - Previous M5.2b firmware: **9,560 bytes RAM and 99,080 bytes Flash**.
-- M5.3 firmware: **9,648 bytes RAM (4.9% of 196,608)** and **101,120 bytes Flash (19.9% of 507,904)**, an increase of 88 bytes RAM and 2,040 bytes Flash.
+- M5.3 firmware: **9,648 bytes RAM (4.9% of 196,608)** and **101,184 bytes Flash (19.9% of 507,904)**, an increase of 88 bytes RAM and 2,104 bytes Flash over M5.2b. The final stable build includes a small C++ initialization change required by GCC's `-Werror` check.
 - Python host suite: **205 tests passed**; dashboard Node.js suite: **6 passed**; firmware host-side C++ suite: **10 executables passed**.
 - Firmware-rendered previews generated: all nine lifecycle states across three eye styles, plus Auto Focus, Session Lock and MANUAL comparison.
 - PlatformIO `seeed_wio_terminal` build: **PASS**. The project owner subsequently confirmed successful physical validation of M5.3 on the Wio Terminal. No firmware upload was performed during automated release preparation.

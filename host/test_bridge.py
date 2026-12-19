@@ -291,7 +291,7 @@ class BridgeTests(unittest.TestCase):
         self.assertIn('"type":"hello"', legacy_status["hello_command_json"])
         self.assertIn('"firmware":"0.8.1"', legacy_status["hello_ack_json"])
         self.assertEqual(legacy_status["identity_legacy_reason"], "Hello ACK has no 'capabilities' field")
-        self.assertTrue(legacy_status["host_bridge_path"].endswith("host/bridge.py"))
+        self.assertTrue(legacy_status["host_bridge_path"].replace("\\", "/").endswith("host/bridge.py"))
         legacy_result = self.bridge.set_state("IDLE", 1, agent="CODEX")
         self.assertIsNone(legacy_result["agent"])
         legacy_status = self.bridge.status()

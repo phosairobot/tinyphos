@@ -169,6 +169,10 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(manager.status()["desired_agent"], "AUTO")
         manager.ingest(LifecycleEvent("codex", "cx", "cx-start", "session_started", "SessionStart"))
         manager.ingest(ev("SessionStart", "session_started", "cc", "cc-start"))
+        # Pin the deterministic tie-break input instead of relying on OS timer resolution.
+        manager._sessions[("codex", "cx")].created_at = min(
+            manager._sessions[("codex", "cx")].created_at,
+            manager._sessions[("claude-code", "cc")].created_at) - 1
         self.assertEqual(manager.status()["desired_agent"], "CODEX")
         manager.ingest(ev("UserPromptSubmit", "turn_started", "cc", "cc-prompt"))
         self.assertEqual(manager.status()["desired_agent"], "CLAUDE_CODE")
