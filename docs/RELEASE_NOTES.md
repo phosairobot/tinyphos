@@ -1,5 +1,14 @@
 # Release notes
 
+## v0.18.0 — tinyPhos — Multi-Session Companion
+
+- **Host:** `0.18.0-multi-session-display`
+- **Firmware:** `0.10.0-multi-session-display`
+- **Source distribution:** `tinyPhos-0.18.0.zip` (source only)
+- **Physical validation:** The project owner confirmed successful M5.3 validation on the Wio Terminal. No individual physical test scenarios are claimed here beyond that confirmation.
+
+Automated results below are separate from the owner's hardware confirmation. Compiled firmware is not included because the Seeed ArduinoCore-samd license audit is still outstanding. M5.4 joystick navigation is deferred.
+
 ## M5.3 — Multi-session display
 
 - **Host:** `0.18.0-multi-session-display` (diagnostic schema 13)
@@ -14,7 +23,7 @@ The host sends the selected session alias, project basename, active session coun
 - M5.3 firmware: **9,648 bytes RAM (4.9% of 196,608)** and **101,120 bytes Flash (19.9% of 507,904)**, an increase of 88 bytes RAM and 2,040 bytes Flash.
 - Python host suite: **205 tests passed**; dashboard Node.js suite: **6 passed**; firmware host-side C++ suite: **10 executables passed**.
 - Firmware-rendered previews generated: all nine lifecycle states across three eye styles, plus Auto Focus, Session Lock and MANUAL comparison.
-- PlatformIO `seeed_wio_terminal` build: **PASS**. Physical display, USB reconnect and permission interaction remain owner validation; no firmware upload was performed.
+- PlatformIO `seeed_wio_terminal` build: **PASS**. The project owner subsequently confirmed successful physical validation of M5.3 on the Wio Terminal. No firmware upload was performed during automated release preparation.
 
 ## M5.2b — Session management UX simplification
 

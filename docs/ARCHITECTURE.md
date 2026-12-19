@@ -32,6 +32,8 @@ The renderer uses `TFT_eSPI` as supplied/configured by the Wio board support pac
 
 Firmware 0.10.0 extends `AgentDisplay` with a 36-pixel header and bottom region. Project text and session indicators redraw only when values change; the nine procedural lifecycle icons retain state colors and profiles. Eye sprites remain 116×160 pixels at y=40–199, with composite bounds contained from y=39 through y=200. The bounded M5.3 snapshot shares the state request and ACK, keeping one pending USB command and no periodic telemetry.
 
+The project owner confirmed successful physical validation of M5.3 on the Wio Terminal. This is an owner-reported result, separate from automated renderer, protocol and build checks; this architecture record does not enumerate hardware scenarios that were not specified.
+
 ## Milestone 2 architecture decision
 
 M2 uses USB CDC JSON Lines as the only active communication transport. The PlatformIO project has a single `seeed_wio_terminal` environment with no wireless libraries or Wi-Fi source files. A previous RTL8720/eRPC experiment was retired after unreliable operation; it is retained here only as project history, not as buildable code or setup instructions.

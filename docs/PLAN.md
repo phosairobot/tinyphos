@@ -132,7 +132,7 @@ Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware r
 - [x] Render project, count, focus and session markers around the existing animated eyes and lifecycle icon; keep MANUAL free of session details.
 - [x] ACK the selected snapshot, resynchronize after USB reconnect and preserve exclusive permission-screen priority/restoration.
 - [x] Add incremental redraw and bounds tests, firmware-rendered previews, and update protocol, architecture and release notes.
-- [ ] Physical Wio appearance and USB reconnect behavior remain for owner validation; firmware was not uploaded.
+- [x] Project owner confirmed successful physical validation of M5.3 on the Wio Terminal. The confirmation is recorded separately from automated checks; no unreported scenario detail is inferred.
 
 ### M5.4 — Joystick session navigation (deferred)
 
