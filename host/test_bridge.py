@@ -44,7 +44,7 @@ class FakeSerial:
             reply = {"v": 1, "id": "wrong-id" if self.wrong_id else request["id"],
                      "type": "ack", "device": "tinyPhos", "firmware": self.firmware}
             if request["type"] == "hello" and self.agent_capable:
-                reply["capabilities"] = ["agent_identity", "permission_ui"]
+                reply["capabilities"] = ["agent_identity", "permission_ui", "multi_session_display"]
                 if self.scope_display:
                     reply["capabilities"].append("permission_scope_display")
                 if self.review_only:
@@ -63,6 +63,10 @@ class FakeSerial:
                 reply["state"] = "IDLE" if self.wrong_state else request.get("state")
                 if self.agent_capable:
                     reply["agent"] = request.get("agent")
+                if "focus_mode" in request:
+                    for field in ("session_id", "active_session_count",
+                                  "selected_session_position", "focus_mode"):
+                        reply[field] = request[field]
             payload = (json.dumps(reply, separators=(",", ":")) + "\n").encode()
             if self.ack_delay:
                 timer = threading.Timer(self.ack_delay, self.rx.put, args=(payload,))
@@ -146,7 +150,9 @@ class BridgeTests(unittest.TestCase):
             self.bridge.is_connected, self.bridge.get_timeout,
             mode_config_path=focus_path,
             send_agent_state=lambda state, agent, timeout: self.bridge.set_state(
-                state, timeout, lifecycle=True, agent=agent))
+                state, timeout, lifecycle=True, agent=agent),
+            send_display_state=lambda state, agent, timeout, display: self.bridge.set_state(
+                state, timeout, lifecycle=True, agent=agent, display=display))
         self.addCleanup(manager.close)
         self.bridge.lifecycle = manager
         manager.configure(mode)
@@ -297,8 +303,10 @@ class BridgeTests(unittest.TestCase):
         self.connect()
         self.assertEqual(self.bridge.firmware, "0.9.0-agent-display")
         self.assertTrue(self.bridge.status()["agent_identity_supported"])
-        self.assertEqual(self.bridge.status()["hello_capabilities_received"], ["agent_identity", "permission_ui"])
-        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"], ["agent_identity", "permission_ui"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_received"],
+                         ["agent_identity", "permission_ui", "multi_session_display"])
+        self.assertEqual(self.bridge.status()["hello_capabilities_recognized"],
+                         ["agent_identity", "permission_ui", "multi_session_display"])
         self.assertFalse(self.bridge.permission_scope_display_supported)
         codex = self.bridge.set_state("THINKING", 1, agent="CODEX")
         claude = self.bridge.set_state("THINKING", 1, agent="CLAUDE_CODE")
@@ -313,7 +321,8 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(self.bridge.permission_ui_supported)
         self.assertTrue(self.bridge.permission_scope_display_supported)
         self.assertEqual(self.bridge.status()["hello_capabilities_recognized"],
-                         ["agent_identity", "permission_ui", "permission_scope_display"])
+                         ["agent_identity", "permission_ui", "multi_session_display",
+                          "permission_scope_display"])
 
     def test_review_only_permission_is_capability_gated_and_transmitted(self):
         self.fake_firmware = "0.9.3-interactive-companion"
@@ -630,6 +639,7 @@ class BridgeTests(unittest.TestCase):
             @staticmethod
             def note_manual_confirmation(state, agent=None): pass
         with patch.object(bridge, "bridge", self.bridge), patch.object(bridge, "lifecycle", ManualLifecycle):
+            self.agent_capable = True
             self.bridge.connect(self.port.device, 1)
             self.assertTrue(self.wait_for(lambda: self.bridge.state == "CONNECTED"))
             def invoke(payload):
@@ -646,7 +656,7 @@ class BridgeTests(unittest.TestCase):
                 handler.do_POST()
                 return handler.response_code, json.loads(handler.wfile.getvalue())
             code, body = invoke({"state":"WORKING","timeout_seconds":1})
-            self.assertEqual(code, 200)
+            self.assertEqual(code, 200, body)
             self.assertEqual(body["result"], "CONFIRMED WORKING")
             before = len(self.device.writes)
             code, body = invoke({"state":"PURPLE"})
@@ -776,6 +786,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_auto_focus_initializes_and_dispatches_native_claude_event(self):
         with tempfile.TemporaryDirectory() as directory:
+            self.agent_capable = True
             manager = self.make_lifecycle_manager("AUTO", directory + "/preferences.json")
             manager.configure_focus(dwell_ms=0)
             self.assertEqual(manager.status()["session_focus"]["mode"], "AUTO_FOCUS")
@@ -829,8 +840,73 @@ class BridgeTests(unittest.TestCase):
                        if json.loads(data).get("type") == "set_state"][-1]
             self.assertEqual(command["state"], "THINKING")
             self.assertEqual(command["agent"], "CLAUDE_CODE")
+            self.assertEqual(command["session_id"], target["session_id"])
+            self.assertEqual(command["active_session_count"], 2)
+            self.assertEqual(command["selected_session_position"], 2)
+            self.assertEqual(command["focus_mode"], "SESSION_LOCK")
+            self.assertTrue(command["project"])
             self.assertEqual(manager.status()["session_focus"]["selected_session"]["session_id"],
                              target["session_id"])
+            third = sanitized_claude_event({"hook_event_name": "UserPromptSubmit",
+                                             "session_id": "third", "cwd": "/Users/example/work/project"})
+            self.post_native_lifecycle_event(third, manager)
+            self.assertTrue(self.wait_for(lambda: json.loads(self.device.writes[-1]).get(
+                "active_session_count") == 3))
+            count_only_update = json.loads(self.device.writes[-1])
+            self.assertEqual(count_only_update["session_id"], target["session_id"])
+            self.assertEqual(count_only_update["focus_mode"], "SESSION_LOCK")
+
+    def test_empty_registry_manual_mode_and_usb_reconnect_sync_full_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.agent_capable = True
+            manager = self.make_lifecycle_manager("AUTO", directory + "/preferences.json")
+            self.assertTrue(self.wait_for(lambda: any(
+                json.loads(row).get("type") == "set_state" for row in self.device.writes)))
+            empty = [json.loads(row) for row in self.device.writes
+                     if json.loads(row).get("type") == "set_state"][-1]
+            self.assertEqual((empty["active_session_count"], empty["selected_session_position"],
+                              empty["session_id"], empty["focus_mode"]),
+                             (0, 0, "none", "AUTO_FOCUS"))
+            self.assertTrue(self.wait_for(lambda: manager.status()["pending_state"] is None))
+            manager.configure("MANUAL")
+            self.assertTrue(self.wait_for(lambda: json.loads(self.device.writes[-1]).get(
+                "focus_mode") == "MANUAL"))
+            manual = json.loads(self.device.writes[-1])
+            self.assertEqual((manual["project"], manual["session_id"],
+                              manual["active_session_count"], manual["selected_session_position"]),
+                             ("", "none", 0, 0))
+
+            manager.configure("AUTO")
+            manager.configure_focus(dwell_ms=0)
+            event = sanitized_claude_event({"hook_event_name": "UserPromptSubmit",
+                                             "session_id": "reconnect-session",
+                                             "cwd": "/tmp/reconnect-project"})
+            self.post_native_lifecycle_event(event, manager)
+            self.assertTrue(self.wait_for(lambda: manager.status()["displayed_session"] is not None))
+            selected = manager.status()["displayed_session"]["session_id"]
+            self.bridge.disconnect()
+            self.connect()
+            self.assertTrue(self.wait_for(lambda: manager.status()["displayed_session"] is not None))
+            sync = [json.loads(row) for row in self.device.writes
+                    if json.loads(row).get("type") == "set_state"][-1]
+            self.assertEqual(sync["session_id"], selected)
+            self.assertEqual(sync["project"], "reconnect-project")
+
+    def test_display_snapshot_bounds_reject_oversized_and_invalid_positions(self):
+        self.agent_capable = True
+        self.connect()
+        base = {"project": "sample", "session_id": "cc-opaque",
+                "active_session_count": 2, "selected_session_position": 2,
+                "focus_mode": "AUTO_FOCUS"}
+        result = self.bridge.set_state("WORKING", 1, agent="CLAUDE_CODE", display=base)
+        self.assertEqual(result["display"], base)
+        for invalid in (
+                dict(base, project="x" * 20),
+                dict(base, active_session_count=1, selected_session_position=2),
+                dict(base, focus_mode="MANUAL"),
+                dict(base, session_id="x" * 40)):
+            with self.assertRaises(ValueError):
+                self.bridge.set_state("WORKING", 1, display=invalid)
 
     def test_mode_filters_other_agent_events_without_serial_dispatch(self):
         manager = self.make_lifecycle_manager("CLAUDE_CODE")

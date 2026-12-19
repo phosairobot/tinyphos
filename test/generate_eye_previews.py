@@ -7,7 +7,8 @@ import tempfile
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "docs" / "previews" / "agent-display-0.9.0.png"
+OUTPUT = ROOT / "docs" / "previews" / "agent-display-0.10.0.png"
+SESSION_OUTPUT = ROOT / "docs" / "previews" / "multi-session-display-0.10.0.png"
 ASSET_DIR = ROOT / "assets" / "eyes"
 BANNER = ROOT / "assets" / "tinyphos-banner.svg"
 STATES = ["OFFLINE", "IDLE", "THINKING", "WORKING", "WAITING_USER", "DONE", "SUCCESS", "ERROR", "NOTIFICATION"]
@@ -134,7 +135,17 @@ def main():
                     target_start = ((state * H + row) * width + style * W) * 3
                     sheet[target_start:target_start + W * 3] = source[source_start:source_start + W * 3]
         write_png(OUTPUT, width, height, sheet)
+        variants = [read_ppm(binary_dir / f"multi-{name}.ppm")[2]
+                    for name in ("auto", "lock", "manual")]
+        comparison = bytearray(W * 3 * H * 3)
+        for y in range(H):
+            for index, pixels in enumerate(variants):
+                source = y * W * 3
+                target = (y * W * 3 * 3) + index * W * 3
+                comparison[target:target + W * 3] = pixels[source:source + W * 3]
+        write_png(SESSION_OUTPUT, W * 3, H, comparison)
     print(OUTPUT)
+    print(SESSION_OUTPUT)
 
 
 if __name__ == "__main__":

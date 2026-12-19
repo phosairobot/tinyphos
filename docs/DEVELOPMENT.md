@@ -56,7 +56,7 @@ python3 test/generate_eye_previews.py
 python3 test/generate_permission_preview.py
 ```
 
-The legacy comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). The current renderer preview, including agent names and state icons for all nine states and three styles, is [agent-display-0.9.0.png](previews/agent-display-0.9.0.png). Permission-screen previews include [M4.3b](previews/interactive-companion-m4.3b.png) and [M4.3d categories](previews/m4.3d-permission-categories.png); the latter renders every fixed review category with the firmware display code. The eye generator also refreshes the nine SVG display examples and banner. Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
+The legacy comparison sheet is [emotional-eyes-0.8.1.png](previews/emotional-eyes-0.8.1.png). The current renderer preview, including agent, project, session focus and state icons for all nine states and three styles, is [agent-display-0.10.0.png](previews/agent-display-0.10.0.png). The [multi-session display comparison](previews/multi-session-display-0.10.0.png) shows Auto Focus, Session Lock and MANUAL. Permission-screen previews include [M4.3b](previews/interactive-companion-m4.3b.png) and [M4.3d categories](previews/m4.3d-permission-categories.png). The eye generator also refreshes the nine SVG display examples and banner using the firmware renderer. Renderer behavior and timing are described in [Emotional Eyes](EMOTIONAL_EYES.md).
 
 ## Build and upload
 

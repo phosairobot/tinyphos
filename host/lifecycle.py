@@ -99,9 +99,11 @@ class AgentLifecycleManager:
     """
 
     def __init__(self, send_state, is_connected, get_timeout, mode_config_path=None,
-                 log_event=None, send_agent_state=None, permission_active=None):
+                 log_event=None, send_agent_state=None, permission_active=None,
+                 send_display_state=None):
         self._send_state = send_state
         self._send_agent_state = send_agent_state
+        self._send_display_state = send_display_state
         self._is_connected = is_connected
         self._get_timeout = get_timeout
         self._log_event = log_event
@@ -126,9 +128,11 @@ class AgentLifecycleManager:
         self._desired = "OFFLINE"
         self._desired_agent = self._mode_agent()
         self._desired_selection = None
+        self._desired_display = None
         self._confirmed = None
         self._confirmed_agent = None
         self._confirmed_selection = None
+        self._confirmed_display = None
         self._pending = None
         self._pending_agent = None
         self._mode_sync_pending = False
@@ -171,7 +175,7 @@ class AgentLifecycleManager:
                 self._drop_ineligible_lock()
                 self._desired = self._effective_state(time.monotonic())
                 self._desired_agent = self._mode_agent()
-                self._mode_sync_pending = self._send_agent_state is not None
+                self._mode_sync_pending = self._send_agent_state is not None or self._send_display_state is not None
                 self._blocked_after_failure = False
                 self._last_result = "MODE CHANGED"
                 self._version += 1
@@ -520,10 +524,12 @@ class AgentLifecycleManager:
             self._confirmed = None
             self._confirmed_agent = None
             self._confirmed_selection = None
+            self._confirmed_display = None
             self._blocked_after_failure = False
             self._desired = self._effective_state(time.monotonic())
             self._desired_agent = self._effective_agent(time.monotonic())
-            self._mode_sync_pending = self._mode == "MANUAL" and self._send_agent_state is not None
+            self._mode_sync_pending = self._mode == "MANUAL" and (
+                self._send_agent_state is not None or self._send_display_state is not None)
             self._version += 1
             self._integration_state = self._active_integration_state()
             self._condition.notify_all()
@@ -536,6 +542,7 @@ class AgentLifecycleManager:
             self._confirmed = None
             self._confirmed_agent = None
             self._confirmed_selection = None
+            self._confirmed_display = None
             self._pending = None
             self._pending_agent = None
             self._blocked_after_failure = True
@@ -547,6 +554,7 @@ class AgentLifecycleManager:
             self._confirmed = state
             self._confirmed_agent = agent if isinstance(agent, str) else None
             self._confirmed_selection = None
+            self._confirmed_display = None
             self._last_result = f"CONFIRMED {state}"
             self._condition.notify_all()
 
@@ -615,6 +623,30 @@ class AgentLifecycleManager:
                                      if selected else None),
                 "locked": bool(locked),
                 "permission_override": bool(self._permission_details().get("active"))}
+
+    def _display_snapshot(self, selected):
+        """Build the bounded, privacy-safe metadata sent with the selected state."""
+        if self._mode == "MANUAL":
+            return {"project": "", "session_id": "", "active_session_count": 0,
+                    "selected_session_position": 0, "focus_mode": "MANUAL"}
+        now = time.monotonic()
+        sessions = [(key, session) for key, session in self._sessions.items()
+                    if self._session_eligible(session, now)]
+        sessions.sort(key=lambda row: (row[1].project_name.casefold(),
+                                       self._source_identity(row[0][0]), row[1].display_label))
+        position = next((index for index, (key, _) in enumerate(sessions, 1)
+                         if key == selected), 0)
+        session = self._sessions.get(selected) if selected else None
+        project = session.project_name if session else ""
+        project = "".join(c for c in project if 32 <= ord(c) < 127)[:19]
+        session_id = selected[1] if selected and position else ""
+        session_id = "".join(c for c in session_id if c.isascii() and (c.isalnum() or c in "-_."))[:39]
+        locked = self._locked_session is not None and self._session_eligible(
+            self._sessions.get(self._locked_session), now)
+        return {"project": project, "session_id": session_id,
+                "active_session_count": min(len(sessions), 99),
+                "selected_session_position": min(position, 99),
+                "focus_mode": "SESSION_LOCK" if locked else "AUTO_FOCUS"}
 
     def _session_cards(self, now, pending):
         pending_id = pending.get("lifecycle_session_id") or pending.get("session_id")
@@ -851,13 +883,16 @@ class AgentLifecycleManager:
                     return
                 now = time.monotonic()
                 before_selection = self._desired_selection
+                before_display = self._desired_display
                 before = self._desired
                 before_agent = self._desired_agent
                 self._desired_selection = self._selected_session(now)
                 self._desired = self._effective_state(now)
                 self._desired_agent = self._effective_agent(now)
+                self._desired_display = self._display_snapshot(self._desired_selection)
                 if (self._desired != before or self._desired_agent != before_agent
-                        or self._desired_selection != before_selection):
+                        or self._desired_selection != before_selection
+                        or self._desired_display != before_display):
                     self._version += 1
                 self._purge_urgent(now)
                 if self._permission_details().get("active"):
@@ -896,11 +931,14 @@ class AgentLifecycleManager:
                         continue
                 dispatch_event_id = item["event_id"] if item else self._desired_event_id
                 dispatch_context = self._event_context.get(dispatch_event_id)
-                same_agent = self._send_agent_state is None or agent == self._confirmed_agent
+                has_display_dispatch = self._send_agent_state is not None or self._send_display_state is not None
+                same_agent = not has_display_dispatch or agent == self._confirmed_agent
                 selected = (item.get("session") if item and not item.get("diagnostic")
                             else self._desired_selection)
-                same_selection = self._send_agent_state is None or selected == self._confirmed_selection
-                if state not in VALID_STATES or (state == self._confirmed and same_agent and same_selection):
+                display_snapshot = self._display_snapshot(selected)
+                same_selection = not has_display_dispatch or selected == self._confirmed_selection
+                same_display = self._send_display_state is None or display_snapshot == self._confirmed_display
+                if state not in VALID_STATES or (state == self._confirmed and same_agent and same_selection and same_display):
                     if item and item.get("diagnostic"):
                         result = self._event_results.get(item["event_id"])
                         if result:
@@ -921,14 +959,19 @@ class AgentLifecycleManager:
                 self._integration_state = "SENDING"
                 version = self._version
                 dispatch_selection = selected
+                dispatch_display = display_snapshot
                 result_record = self._event_results.get(dispatch_event_id) if dispatch_event_id else None
                 if result_record:
                     result_record["command_sent"] = state
                 timeout = self._get_timeout()
 
             try:
-                result = (self._send_agent_state(state, agent, timeout)
-                          if self._send_agent_state else self._send_state(state, timeout))
+                if self._send_display_state:
+                    result = self._send_display_state(state, agent, timeout, dispatch_display)
+                elif self._send_agent_state:
+                    result = self._send_agent_state(state, agent, timeout)
+                else:
+                    result = self._send_state(state, timeout)
                 confirmed = result.get("state") == state and result.get("ok") is True
                 error = "" if confirmed else "USB state command returned no matching confirmation"
             except Exception as exc:
@@ -946,10 +989,12 @@ class AgentLifecycleManager:
                     result_record["complete"] = True
                 if confirmed:
                     self._confirmed = state
-                    if self._send_agent_state:
+                    if self._send_agent_state or self._send_display_state:
                         returned_agent = result.get("agent")
                         self._confirmed_agent = returned_agent if isinstance(returned_agent, str) else None
                         self._confirmed_selection = dispatch_selection
+                    if self._send_display_state:
+                        self._confirmed_display = dispatch_display
                     self._last_error = ""
                     self._blocked_after_failure = False
                 else:

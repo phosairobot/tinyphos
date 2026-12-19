@@ -366,6 +366,25 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(manager.status()["session_focus"]["selected_session"],
                          {"source": "claude-code", "session_id": "cc-lock"})
 
+    def test_permission_display_snapshot_restores_latest_locked_session_metadata(self):
+        manager, _ = self.manager()
+        manager.configure("AUTO")
+        manager.configure_focus(dwell_ms=0)
+        manager.ingest(LifecycleEvent("claude-code", "cc-lock", "l1", "session_started",
+                                      "SessionStart", project_name="locked-project"))
+        manager.ingest(LifecycleEvent("codex", "cx-request", "r1", "session_started",
+                                      "SessionStart", project_name="permission-project"))
+        manager.configure_focus(session={"source": "claude-code", "session_id": "cc-lock"})
+        pending = {"active": True, "source": "codex", "lifecycle_session_id": "cx-request"}
+        manager._permission_active = lambda: dict(pending)
+        temporary = manager._display_snapshot(manager._selected_session(time.monotonic()))
+        self.assertEqual((temporary["project"], temporary["session_id"], temporary["focus_mode"]),
+                         ("permission-project", "cx-request", "SESSION_LOCK"))
+        pending.clear()
+        restored = manager._display_snapshot(manager._selected_session(time.monotonic()))
+        self.assertEqual((restored["project"], restored["session_id"], restored["focus_mode"]),
+                         ("locked-project", "cc-lock", "SESSION_LOCK"))
+
     def test_permission_override_falls_back_to_auto_when_locked_session_ends(self):
         manager, _ = self.manager()
         manager.configure("AUTO")

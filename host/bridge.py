@@ -67,6 +67,7 @@ class DeviceBridge:
         self.state = "DISCONNECTED"
         self.firmware = ""
         self.agent_identity_supported = False
+        self.multi_session_display_supported = False
         self.permission_ui_supported = False
         self.permission_scope_display_supported = False
         self.permission_review_only_supported = False
@@ -79,6 +80,7 @@ class DeviceBridge:
         self.identity_legacy_reason = "No hello ACK received in this connection"
         self.last_set_state_command_json = None
         self.confirmed_agent = None
+        self.confirmed_display = None
         self.ack_latency_ms = None
         self.timeout_seconds = DEFAULT_TIMEOUT
         self.last_error = ""
@@ -112,6 +114,7 @@ class DeviceBridge:
                 "port": self.port or None, "serial_open": bool(self.ser and self.ser.is_open),
                 "firmware": self.firmware or None, "ack_latency_ms": self.ack_latency_ms,
                 "agent_identity_supported": self.agent_identity_supported,
+                "multi_session_display_supported": self.multi_session_display_supported,
                 "permission_ui_supported": self.permission_ui_supported,
                 "permission_scope_display_supported": self.permission_scope_display_supported,
                 "permission_review_only_supported": self.permission_review_only_supported,
@@ -125,6 +128,7 @@ class DeviceBridge:
                 "hello_capabilities_recognized": list(self.hello_capabilities_recognized),
                 "identity_legacy_reason": self.identity_legacy_reason,
                 "last_set_state_command_json": self.last_set_state_command_json,
+                "confirmed_display": self.confirmed_display,
                 "timeout_seconds": self.timeout_seconds, "last_error": self.last_error,
                 "last_confirmed_state": self.last_confirmed_state,
                 "pending_state": self.pending_state,
@@ -194,6 +198,7 @@ class DeviceBridge:
             self.state = "HANDSHAKING"
             self.firmware = ""
             self.agent_identity_supported = False
+            self.multi_session_display_supported = False
             self.permission_ui_supported = False
             self.permission_scope_display_supported = False
             self.permission_review_only_supported = False
@@ -207,6 +212,7 @@ class DeviceBridge:
             self.last_set_state_command_json = None
             self.last_permission_command_json = None
             self.confirmed_agent = None
+            self.confirmed_display = None
             self.ack_latency_ms = None
             self.last_error = ""
             self.last_confirmed_state = None
@@ -236,6 +242,7 @@ class DeviceBridge:
             self.state = "HANDSHAKING"
             self.firmware = ""
             self.agent_identity_supported = False
+            self.multi_session_display_supported = False
             self.permission_ui_supported = False
             self.permission_scope_display_supported = False
             self.permission_review_only_supported = False
@@ -248,6 +255,7 @@ class DeviceBridge:
             self.last_set_state_command_json = None
             self.last_permission_command_json = None
             self.confirmed_agent = None
+            self.confirmed_display = None
             self.ack_latency_ms = None
             self.last_error = ""
             event, cancel = self._prepare_request_locked("hello", None)
@@ -256,11 +264,30 @@ class DeviceBridge:
         self._start_worker(generation, event, cancel, "hello", None, timeout, stabilize=False)
         return {"ok": True, "state": "HANDSHAKING", "port": self.port, "timeout_seconds": timeout}
 
-    def set_state(self, state, timeout_seconds=None, lifecycle=False, agent="tinyPhos"):
+    def set_state(self, state, timeout_seconds=None, lifecycle=False, agent="tinyPhos", display=None):
         if not isinstance(state, str) or state not in VALID_STATES:
             raise ValueError("state must be one of the defined AgentState values")
         if agent not in ("tinyPhos", "CLAUDE_CODE", "CODEX", "AUTO"):
             raise ValueError("agent must be tinyPhos, CLAUDE_CODE, CODEX, or AUTO")
+        if display is not None:
+            if not self.multi_session_display_supported:
+                raise RuntimeError("Connected firmware does not advertise multi_session_display")
+            if not isinstance(display, dict) or set(display) != {
+                    "project", "session_id", "active_session_count",
+                    "selected_session_position", "focus_mode"}:
+                raise ValueError("display snapshot has an invalid shape")
+            project, session_id = display["project"], display["session_id"]
+            count, position, focus = (display["active_session_count"],
+                                      display["selected_session_position"], display["focus_mode"])
+            if (not isinstance(project, str) or len(project) > 19 or
+                    any(not (c.isascii() and 32 <= ord(c) < 127) for c in project) or
+                    not isinstance(session_id, str) or len(session_id) > 39 or
+                    any(not (c.isascii() and (c.isalnum() or c in "-_.")) for c in session_id) or
+                    type(count) is not int or not 0 <= count <= 99 or
+                    type(position) is not int or not 0 <= position <= count or
+                    focus not in ("AUTO_FOCUS", "SESSION_LOCK", "MANUAL") or
+                    (focus == "MANUAL" and (project or session_id or count or position))):
+                raise ValueError("display snapshot contains invalid bounded fields")
         if timeout_seconds is not None:
             self.set_timeout(timeout_seconds)
         with self._usb_condition:
@@ -268,7 +295,7 @@ class DeviceBridge:
                 "set_state", state, self.timeout_seconds, priority=10)
         try:
             self._start_worker(generation, event, cancel, "set_state", state, timeout,
-                               stabilize=False, requested_agent=agent)
+                               stabilize=False, requested_agent=agent, display_snapshot=display)
             if not event.wait(timeout + 1.0):
                 with self.lock:
                     # The worker normally owns timeout completion. This bounded
@@ -291,7 +318,8 @@ class DeviceBridge:
                     raise RuntimeError(result)
                 return {"ok": True, "state": state, "result": result,
                         "ack_latency_ms": self.ack_latency_ms,
-                        "agent": self.confirmed_agent}
+                        "agent": self.confirmed_agent,
+                        "display": dict(display) if display is not None else None}
         finally:
             self._release_usb_slot(generation, event)
 
@@ -488,15 +516,15 @@ class DeviceBridge:
                 self._usb_condition.notify_all()
 
     def _start_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize,
-                      requested_agent=None, payload=None):
+                      requested_agent=None, payload=None, display_snapshot=None):
         worker = threading.Thread(target=self._request_worker,
                                   args=(generation, event, cancel, kind, requested_state, timeout, stabilize,
-                                        requested_agent, payload),
+                                        requested_agent, payload, display_snapshot),
                                   daemon=True)
         worker.start()
 
     def _request_worker(self, generation, event, cancel, kind, requested_state, timeout, stabilize,
-                        requested_agent=None, payload=None):
+                        requested_agent=None, payload=None, display_snapshot=None):
         with self.lock:
             ser = self.ser
         if ser is None:
@@ -522,6 +550,14 @@ class DeviceBridge:
                     message["state"] = requested_state
                     if requested_agent is not None:
                         message["agent"] = requested_agent
+                    if display_snapshot is not None:
+                        message.update({
+                            "project": display_snapshot["project"],
+                            "session_id": display_snapshot["session_id"] or "none",
+                            "active_session_count": display_snapshot["active_session_count"],
+                            "selected_session_position": display_snapshot["selected_session_position"],
+                            "focus_mode": display_snapshot["focus_mode"],
+                        })
                 if payload:
                     message.update(payload)
                 wire = (json.dumps(message, separators=(",", ":")) + "\n").encode("ascii")
@@ -532,6 +568,7 @@ class DeviceBridge:
                 self._wire_pending = {"id": msg_id, "event": event, "cancel": cancel,
                                       "kind": kind, "state": requested_state,
                                       "agent": requested_agent, "started": started,
+                                      "display": display_snapshot,
                                       "generation": generation}
                 written = ser.write(wire)
                 if written != len(wire):
@@ -651,6 +688,13 @@ class DeviceBridge:
                 else: error = None
             elif kind == "set_state" and response.get("state") != state:
                 error = "ACK state does not match the requested state"
+            elif kind == "set_state" and pending.get("display") is not None and any(
+                    response.get(field) != expected for field, expected in (
+                        ("session_id", pending["display"]["session_id"] or "none"),
+                        ("active_session_count", pending["display"]["active_session_count"]),
+                        ("selected_session_position", pending["display"]["selected_session_position"]),
+                        ("focus_mode", pending["display"]["focus_mode"]))):
+                error = "ACK display snapshot does not match the selected host session"
             elif kind == "permission_request" and response.get("permission_request") is not True:
                 error = "Permission request ACK is invalid"
             elif kind == "permission_cancel" and response.get("permission_cancel") is not True:
@@ -674,6 +718,7 @@ class DeviceBridge:
                 capability_list = capabilities if isinstance(capabilities, list) else []
                 self.firmware = str(response.get("firmware") or "")
                 self.agent_identity_supported = "agent_identity" in capability_list
+                self.multi_session_display_supported = "multi_session_display" in capability_list
                 self.permission_ui_supported = "permission_ui" in capability_list
                 self.permission_scope_display_supported = "permission_scope_display" in capability_list
                 self.permission_review_only_supported = "permission_review_only" in capability_list
@@ -686,7 +731,8 @@ class DeviceBridge:
                                                                     "permission_scope_display",
                                                                     "permission_review_only",
                                                                     "permission_notice",
-                                                                    "permission_categories")]
+                                                                    "permission_categories",
+                                                                    "multi_session_display")]
                 if self.agent_identity_supported:
                     self.identity_legacy_reason = "Capability 'agent_identity' recognized in hello ACK"
                 elif "capabilities" not in response:
@@ -705,6 +751,8 @@ class DeviceBridge:
                     event.set()
                     return
                 self.last_confirmed_state = state; self.confirmed_agent = ack_agent
+                if pending.get("display") is not None:
+                    self.confirmed_display = dict(pending["display"])
                 self.last_command_result = f"CONFIRMED {state}"
             else:
                 self.last_command_result = f"CONFIRMED {kind}"
@@ -739,12 +787,14 @@ class DeviceBridge:
             self.state = "DISCONNECTED"
             self.firmware = ""
             self.agent_identity_supported = False
+            self.multi_session_display_supported = False
             self.permission_ui_supported = False
             self.permission_scope_display_supported = False
             self.permission_review_only_supported = False
             self.permission_notice_supported = False
             self.permission_categories_supported = False
             self.confirmed_agent = None
+            self.confirmed_display = None
             self.ack_latency_ms = None
             self.last_error = ""
             self.request_pending = False
@@ -776,6 +826,8 @@ lifecycle = AgentLifecycleManager(
     send_state=lambda state, timeout: bridge.set_state(state, timeout, lifecycle=True),
     send_agent_state=lambda state, agent, timeout: bridge.set_state(
         state, timeout, lifecycle=True, agent=agent),
+    send_display_state=lambda state, agent, timeout, display: bridge.set_state(
+        state, timeout, lifecycle=True, agent=agent, display=display),
     is_connected=bridge.is_connected,
     get_timeout=bridge.get_timeout,
     mode_config_path=default_mode_config_path(),
@@ -1094,7 +1146,10 @@ class Handler(BaseHTTPRequestHandler):
                 if lifecycle.status()["mode"] != "MANUAL":
                     self._json(409, {"error": "Manual state control is disabled in automatic mode"})
                     return
-                result = bridge.set_state(body.get("state"), body.get("timeout_seconds"))
+                result = bridge.set_state(body.get("state"), body.get("timeout_seconds"),
+                    agent="tinyPhos", display={"project": "", "session_id": "",
+                        "active_session_count": 0, "selected_session_position": 0,
+                        "focus_mode": "MANUAL"})
                 lifecycle.note_manual_confirmation(result["state"], result.get("agent"))
             else:
                 self._json(404, {"error": "not found"})

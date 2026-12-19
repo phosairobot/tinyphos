@@ -1,5 +1,21 @@
 # Release notes
 
+## M5.3 — Multi-session display
+
+- **Host:** `0.18.0-multi-session-display` (diagnostic schema 13)
+- **Firmware:** `0.10.0-multi-session-display`
+- **USB protocol:** `multi_session_display` capability; snapshot shares `set_state` and ACK
+
+The host sends the selected session alias, project basename, active session count, selected position and Auto Focus/Session Lock mode together with lifecycle state. It validates the echoed snapshot before marking the Wio display confirmed and sends the latest snapshot after USB handshake. MANUAL sends an empty snapshot. The Wio renders project text below agent identity and small count/focus/session indicators in the footer while preserving the animated eyes, lifecycle profiles, expressions, motion and buzzer. Fixed buffers, bounded text and partial redraws avoid full-screen framebuffers and unchanged-value redraws. Permission and review screens retain exclusive display priority, and normal rendering resumes with the latest accepted snapshot.
+
+### Verification
+
+- Previous M5.2b firmware: **9,560 bytes RAM and 99,080 bytes Flash**.
+- M5.3 firmware: **9,648 bytes RAM (4.9% of 196,608)** and **101,120 bytes Flash (19.9% of 507,904)**, an increase of 88 bytes RAM and 2,040 bytes Flash.
+- Python host suite: **205 tests passed**; dashboard Node.js suite: **6 passed**; firmware host-side C++ suite: **10 executables passed**.
+- Firmware-rendered previews generated: all nine lifecycle states across three eye styles, plus Auto Focus, Session Lock and MANUAL comparison.
+- PlatformIO `seeed_wio_terminal` build: **PASS**. Physical display, USB reconnect and permission interaction remain owner validation; no firmware upload was performed.
+
 ## M5.2b — Session management UX simplification
 
 **Host:** `0.17.0-session-management` (diagnostic schema 12)

@@ -21,16 +21,18 @@ Host sends:
 Wio replies:
 
 ```json
-{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.9.5-nonblocking-review-notices","capabilities":["agent_identity","permission_ui","permission_scope_display","permission_review_only","permission_categories","permission_notice"]}
+{"v":1,"id":"h1","type":"ack","device":"tinyPhos","firmware":"0.10.0-multi-session-display","capabilities":["agent_identity","permission_ui","permission_scope_display","permission_review_only","permission_categories","permission_notice","multi_session_display"]}
 ```
 
-Older firmware omits `capabilities`; hosts continue to use state-only commands. New hosts accept those legacy handshakes and report that display identity is unavailable while state control remains supported.
+The host and firmware versions `0.18.0-multi-session-display` and `0.10.0-multi-session-display` are released as a coordinated protocol update. A device without `multi_session_display` can complete hello, but the host does not deliver lifecycle display snapshots to it; update host and firmware together.
 
 `permission_ui` advertises the M4.2 permission screen. `permission_scope_display` guarantees that host-supplied `operation` and `project` strings are shown without truncation. `permission_review_only` guarantees that unsupported operations show only the **Review on Computer** action. `permission_categories` advertises support for the optional, fixed `category` ID on a review-only request. Firmware maps known IDs to built-in labels and never renders arbitrary category text. Older firmware gets the generic review screen; older hosts may omit the category and remain compatible. Hosts gate each extension on the exact capabilities received in the current hello ACK.
 
 `permission_notice` advertises the nonblocking informational notice screen. A `permission_notice` is distinct from an approval `permission_request`: it has no Allow or Deny action, and local dismissal sends no authorization response. The host clears a notice using the existing correlated `permission_cancel` message when lifecycle resolution or its bounded display timeout occurs. Hosts must not send this message unless the current hello ACK advertises the capability.
 
-The host sends one `hello` per Connect action and waits for the matching ACK; the dashboard's Hello button starts one manual retry. Firmware retains heartbeat and status support for protocol compatibility, but this host does not send those commands. A partial hello or absent host never blocks the application loop. The NORMAL screen shows only the selected agent and the lifecycle icon alongside the eyes.
+`multi_session_display` advertises the required M5.3 snapshot fields carried atomically with every host lifecycle `set_state`: bounded `project` (0–19 printable ASCII characters), pseudonymous selected `session_id` (1–39 safe ID characters, with `none` meaning no selected session), `active_session_count` and one-based `selected_session_position` (0–99), and `focus_mode` (`AUTO_FOCUS`, `SESSION_LOCK`, or `MANUAL`). A selected position may be zero when there is no eligible session. MANUAL sends an empty project, `none`, zero count/position, and `MANUAL`; firmware hides all session-specific footer content. The ACK echoes session ID, count, position and focus mode alongside state and agent. The host confirms the selected display only when these values match the pending request. It sends a fresh full snapshot after each hello ACK; no periodic telemetry is used.
+
+The host sends one `hello` per Connect action and waits for the matching ACK; the dashboard's Hello button starts one manual retry. Firmware retains heartbeat and status support for protocol compatibility, but this host does not send those commands. A partial hello or absent host never blocks the application loop. NORMAL shows the agent, project label, animated eyes, lifecycle icon and bounded session focus details in automatic session mode. MANUAL hides session-specific information.
 
 ```json
 {"v":1,"id":"hb-1","type":"heartbeat"}
@@ -48,7 +50,7 @@ The host sends one `hello` per Connect action and waits for the matching ACK; th
 
 ## State command
 
-The host sends semantic agent state names. The firmware owns the visual profile and does not accept remote colors or expressions:
+The host sends semantic agent state names. The firmware owns the visual profile and does not accept remote colors or expressions. The M5.3 snapshot stays in the same one-in-flight request and ACK:
 
 ```json
 {"v":1,"id":"s1","type":"set_state","state":"THINKING"}
@@ -60,10 +62,14 @@ An optional `agent` field carries the display identity in the same request, so c
 {"v":1,"id":"s2","type":"set_state","state":"THINKING","agent":"CODEX"}
 ```
 
-Accepted values are `tinyPhos`, `CLAUDE_CODE`, `CODEX`, and `AUTO`. Firmware predating this extension ignores the unknown field and acknowledges the lifecycle state as before. New firmware accepts state-only commands from older hosts and uses `tinyPhos` as their identity.
+```json
+{"v":1,"id":"s3","type":"set_state","state":"WORKING","agent":"CLAUDE_CODE","project":"tinyphos","session_id":"cc-opaque","active_session_count":3,"selected_session_position":2,"focus_mode":"SESSION_LOCK"}
+```
+
+Accepted values are `tinyPhos`, `CLAUDE_CODE`, `CODEX`, and `AUTO`. M5.3 firmware validates the complete display snapshot when its fields are present and uses the selected agent's existing visual profile.
 
 ```json
-{"v":1,"id":"s2","type":"ack","state":"THINKING","agent":"CODEX"}
+{"v":1,"id":"s3","type":"ack","state":"WORKING","agent":"CLAUDE_CODE","session_id":"cc-opaque","active_session_count":3,"selected_session_position":2,"focus_mode":"SESSION_LOCK"}
 ```
 
 ## Interactive permission request

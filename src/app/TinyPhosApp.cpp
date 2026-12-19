@@ -51,8 +51,9 @@ void TinyPhosApp::begin() {
   lastStatusDraw_=now;
 }
 
-bool TinyPhosApp::handleRemoteState(AgentState state,AgentIdentity agent,void* context) {
-  return static_cast<TinyPhosApp*>(context)->applyAgentState(state,agent);
+bool TinyPhosApp::handleRemoteState(AgentState state,AgentIdentity agent,
+                                    const SerialProtocolMessage& message,void* context) {
+  return static_cast<TinyPhosApp*>(context)->applyAgentState(state,agent,message);
 }
 
 bool TinyPhosApp::handlePermissionMessage(const SerialProtocolMessage& message,void* context) {
@@ -138,13 +139,26 @@ void TinyPhosApp::drawPermissionScreen() {
                          permissionCategory_[0]?permissionCategory_:nullptr,permissionNotice_);
 }
 
-bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent) {
+bool TinyPhosApp::applyAgentState(AgentState state,AgentIdentity agent,
+                                  const SerialProtocolMessage& message) {
   const bool changed=agentState_.setState(state);
   const bool applyProfile=shouldApplyAgentVisualProfile(changed,remoteProfileActive_);
   remoteProfileActive_=true;
   displayAgent_=agent;
+  if (message.hasSessionId) {
+    strncpy(selectedSessionId_,message.sessionId,sizeof(selectedSessionId_)-1);
+    selectedSessionId_[sizeof(selectedSessionId_)-1]='\0';
+  } else {
+    selectedSessionId_[0]='\0';
+  }
   agentDisplay_.setAgent(agent);
   agentDisplay_.setState(state,agentVisualProfile(state).orbitColor565());
+  if (message.hasProject) agentDisplay_.setProject(message.project);
+  else agentDisplay_.setProject("");
+  if (message.hasActiveSessionCount && message.hasSelectedSessionPosition && message.hasFocusMode)
+    agentDisplay_.setSessions(message.activeSessionCount,message.selectedSessionPosition,message.focusMode);
+  else
+    agentDisplay_.setSessions(0,0,"MANUAL");
   if (applyProfile) {
     const AgentVisualProfile& profile=agentVisualProfile(state);
     eyes_.setColor(profile.orbitColor565());

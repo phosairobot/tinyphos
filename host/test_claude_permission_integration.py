@@ -26,8 +26,11 @@ def web_configure_approval(base, project, provider, operation="install"):
     request = urllib.request.Request(base + "/api/v1/agent-configuration",
         data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json", "X-TinyPhos-Token": token})
-    with urllib.request.urlopen(request, timeout=5) as response:
-        return json.loads(response.read().decode())
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        raise AssertionError(error.read().decode()) from error
 
 
 class MockUsb:

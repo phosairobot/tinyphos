@@ -109,8 +109,6 @@ Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware r
 - [x] Derive Session Lock from one in-memory session key; lock icons activate, transfer and release it. Restart always begins in Auto Focus.
 - [x] Separate active and ended sessions; safely clear ended local records with tombstones for delayed hook events and automatic retention cleanup.
 - [x] Add authenticated web controls, regression tests and responsive desktop/mobile previews.
-- [ ] Physical session navigation and project-name rendering on the Wio are deferred; this milestone uses the existing state and agent identity protocol.
-
 ### M5.2b — Session management UX simplification
 
 - [x] Replace focus selectors and session buttons with direct accessible lock/unlock icons and a read-only focus status.
@@ -127,6 +125,18 @@ Host version for this increment: `0.13.0-codex-interactive-approval`. Firmware r
 - [x] Show local hook installation separately from project runtime registration; show native trust guidance without persistent trust warnings on the dashboard.
 - [x] Refresh desktop/mobile previews and setup documentation; retain authenticated configuration APIs and a single status poll.
 - [x] Run all host and dashboard automated tests; firmware remains unchanged.
+
+### M5.3 — Multi-session display
+
+- [x] Add project name, selected session, active count, selected position and focus mode to a bounded USB display snapshot.
+- [x] Render project, count, focus and session markers around the existing animated eyes and lifecycle icon; keep MANUAL free of session details.
+- [x] ACK the selected snapshot, resynchronize after USB reconnect and preserve exclusive permission-screen priority/restoration.
+- [x] Add incremental redraw and bounds tests, firmware-rendered previews, and update protocol, architecture and release notes.
+- [ ] Physical Wio appearance and USB reconnect behavior remain for owner validation; firmware was not uploaded.
+
+### M5.4 — Joystick session navigation (deferred)
+
+- [ ] Add physical session navigation with host-owned selection and ACK-confirmed focus. This is intentionally outside M5.3.
 
 ## Milestone 3 — Multi-agent and agent display (complete; hardware confirmed)
 
